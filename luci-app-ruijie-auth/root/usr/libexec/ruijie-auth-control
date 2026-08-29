@@ -1,0 +1,500 @@
+#!/usr/bin/ucode
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+'use strict';
+
+import {
+	access, chmod, mkdir, open, popen, readfile, rename, stat, unlink
+} from 'fs';
+import { cursor } from 'uci';
+
+const APP = 'ruijie-auth';
+const BIN = '/usr/bin/ruijie-auth';
+const INIT = '/etc/init.d/ruijie-auth';
+const CREDENTIAL_DIR = '/etc/ruijie-auth';
+const CREDENTIAL_FILE = CREDENTIAL_DIR + '/credentials.json';
+const CREDENTIAL_CANDIDATE = CREDENTIAL_DIR + '/credentials.json.candidate';
+const CREDENTIAL_BACKUP = CREDENTIAL_DIR + '/credentials.json.previous';
+const RUN_DIR = '/var/run/ruijie-auth';
+const RUNTIME_CONFIG = RUN_DIR + '/config.json';
+const RUNTIME_CANDIDATE = RUN_DIR + '/config.json.candidate';
+const READONLY_CONFIG = RUN_DIR + '/readonly.json';
+const STATE_FILE = RUN_DIR + '/state.json';
+const BUILD_INFO = '/usr/share/ruijie-auth/build-info.json';
+const CORE_ACTIONS = {
+	'validate-config': true,
+	discover: true,
+	services: true,
+	once: true,
+	refresh: true,
+	logout: true,
+};
+const INIT_ACTIONS = {
+	status: true,
+	start: true,
+	stop: true,
+	reload: true,
+	enable: true,
+	disable: true,
+};
+
+function result(ok, code, message, extra) {
+	let out = { ok, code, message };
+	if (type(extra) == 'object')
+		for (let key, value in extra)
+			out[key] = value;
+	return out;
+}
+
+function ensure_dir(path, mode) {
+	let info = stat(path);
+	if (!info)
+		mkdir(path, mode);
+	info = stat(path);
+	if (!info || info.type != 'directory')
+		return false;
+	chmod(path, mode);
+	return true;
+}
+
+function write_private_json(path, value) {
+	unlink(path);
+	let fd = open(path, 'wxe', 0600);
+	if (!fd)
+		return false;
+	let written = fd.write(sprintf('%J\n', value));
+	fd.close();
+	chmod(path, 0600);
+	return written !== null;
+}
+
+function parse_json_file(path) {
+	if (!path)
+		return null;
+	let content = readfile(path);
+	if (!content)
+		return null;
+	try {
+		return json(content);
+	}
+	catch (e) {
+		return null;
+	}
+}
+
+function list_value(value) {
+	if (type(value) == 'array')
+		return value;
+	if (value == null || value == '')
+		return [];
+	return [ value ];
+}
+
+function bool_value(value) {
+	return value === true || value == 1 || value == '1' || value == 'true';
+}
+
+function int_value(value, fallback) {
+	let parsed = int(value);
+	return parsed == null ? fallback : parsed;
+}
+
+function load_settings() {
+	let uci = cursor();
+	let settings = uci.get_all(APP, 'main') || {};
+	let probes = [];
+
+	uci.foreach(APP, 'probe', function(section) {
+		let probe = {
+			url: trim(section.url || ''),
+			status: int_value(section.status, 0),
+		};
+		if (section.body_equals)
+			probe.body_equals = section.body_equals;
+		if (section.body_contains)
+			probe.body_contains = section.body_contains;
+		if (probe.url)
+			push(probes, probe);
+	});
+
+	uci.unload(APP);
+	return { settings, probes };
+}
+
+function enabled() {
+	return bool_value(load_settings().settings.enabled || '0');
+}
+
+function build_config(credentials_path, output_path, require_credentials) {
+	if (!ensure_dir(RUN_DIR, 0700))
+		return result(false, 'runtime_directory_failed', '无法创建运行目录');
+
+	let loaded = load_settings();
+	let settings = loaded.settings;
+	let credentials = parse_json_file(credentials_path);
+	let portal_hint = trim(settings.portal_hint || '');
+	if (portal_hint && (match(portal_hint, /[?#]/) || !match(portal_hint, /^https?:\/\/[^[:space:]@/]+(\/[^?#[:space:]]*)?$/)))
+		return result(false, 'portal_hint_invalid', '门户地址提示必须是不带账号、问号参数或井号片段的 HTTP/HTTPS 基础地址');
+
+	if (require_credentials && (!credentials || !trim(credentials.username || '') || !credentials.password))
+		return result(false, 'credentials_missing', '尚未配置完整账号和密码');
+
+	let config = {
+		schema_version: 1,
+		password_mode: settings.password_mode || 'auto',
+		mode: settings.mode || 'guard',
+		probe_interval: settings.probe_interval || '60s',
+		failure_threshold: int_value(settings.failure_threshold, 3),
+		request_timeout: settings.request_timeout || '8s',
+		retry_initial: settings.retry_initial || '5s',
+		retry_max: settings.retry_max || '5m',
+		refresh_delay: settings.refresh_delay || '3s',
+		state_file: STATE_FILE,
+		kick_other_sessions: bool_value(settings.kick_other_sessions),
+		allow_unverified_scheduled_refresh: bool_value(settings.allow_unverified_scheduled_refresh),
+	};
+
+	if (credentials) {
+		if (credentials.username != null)
+			config.username = credentials.username;
+		if (credentials.password != null)
+			config.password = credentials.password;
+	}
+	if (settings.service)
+		config.service = trim(settings.service);
+	if (portal_hint)
+		config.portal_hint = portal_hint;
+
+	let refresh_at = list_value(settings.refresh_at);
+	if (length(refresh_at))
+		config.refresh_at = refresh_at;
+	let trusted = list_value(settings.trusted_portal_hosts);
+	if (length(trusted))
+		config.trusted_portal_hosts = trusted;
+	if (length(loaded.probes))
+		config.probes = loaded.probes;
+
+	if (!write_private_json(output_path, config))
+		return result(false, 'config_write_failed', '无法写入候选运行配置');
+
+	return result(true, 'config_built', '候选运行配置已生成');
+}
+
+function run_capture(command) {
+	let fd = popen(command, 'r');
+	if (!fd)
+		return { exitcode: 127, stdout: '' };
+	let stdout = fd.read('all') || '';
+	let exitcode = fd.close();
+	return { exitcode, stdout: trim(stdout) };
+}
+
+function init_action(action) {
+	if (!INIT_ACTIONS[action])
+		return 127;
+	return run_capture(INIT + ' ' + action + ' 2>/dev/null').exitcode;
+}
+
+function parse_core_output(captured) {
+	if (!captured.stdout)
+		return result(false, 'empty_core_output', '认证核心没有返回可解析结果', { exitcode: captured.exitcode });
+	try {
+		let event = json(captured.stdout);
+		return result(event.ok === true, event.code || 'core_result', event.message || '认证核心已返回结果', {
+			exitcode: captured.exitcode,
+			result: event,
+		});
+	}
+	catch (e) {
+		return result(false, 'invalid_core_output', '认证核心返回了无法解析的结果', { exitcode: captured.exitcode });
+	}
+}
+
+function core(command, config_path) {
+	let allowed_config = !config_path || config_path == RUNTIME_CONFIG ||
+		config_path == RUNTIME_CANDIDATE || config_path == READONLY_CONFIG;
+	if (!CORE_ACTIONS[command] || !allowed_config)
+		return result(false, 'invalid_core_action', '系统适配层拒绝了未列入白名单的核心命令');
+	// OpenWrt stores the configured POSIX timezone in /tmp/TZ (or /etc/TZ).
+	// Pass it explicitly because rpcd may not inherit the environment used by
+	// procd, otherwise one-off results and log timestamps can fall back to UTC.
+	let cmd = 'TZ="$(cat /tmp/TZ 2>/dev/null || cat /etc/TZ 2>/dev/null)" ' + BIN + ' ' + command;
+	if (config_path)
+		cmd += ' --config ' + config_path;
+	cmd += ' 2>/dev/null';
+	return parse_core_output(run_capture(cmd));
+}
+
+function validate(path) {
+	return core('validate-config', path);
+}
+
+function prepare() {
+	unlink(RUNTIME_CANDIDATE);
+	let built = build_config(CREDENTIAL_FILE, RUNTIME_CANDIDATE, true);
+	if (!built.ok)
+		return built;
+
+	let checked = validate(RUNTIME_CANDIDATE);
+	if (!checked.ok) {
+		unlink(RUNTIME_CANDIDATE);
+		return result(false, 'config_invalid', '配置校验未通过，现有服务未被停止', { validation: checked.result || checked });
+	}
+
+	if (!rename(RUNTIME_CANDIDATE, RUNTIME_CONFIG)) {
+		unlink(RUNTIME_CANDIDATE);
+		return result(false, 'config_activate_failed', '无法启用已验证的运行配置');
+	}
+	chmod(RUNTIME_CONFIG, 0600);
+	return result(true, 'prepared', '运行配置已验证并启用');
+}
+
+function read_only_config() {
+	unlink(READONLY_CONFIG);
+	let built = build_config(null, READONLY_CONFIG, false);
+	return built.ok ? result(true, 'readonly_prepared', '只读操作配置已生成') : built;
+}
+
+function init_status() {
+	return init_action('status') == 0;
+}
+
+function stop_daemon() {
+	if (!init_status())
+		return result(true, 'already_stopped', '守护服务原本未运行');
+	let rc = init_action('stop');
+	if (rc != 0 || init_status())
+		return result(false, 'service_stop_failed', '无法确认守护服务已经停止，危险操作已取消');
+	return result(true, 'service_stopped', '守护服务已停止');
+}
+
+function restart_service(already_prepared) {
+	if (!enabled()) {
+		init_action('disable');
+		let stopped = stop_daemon();
+		if (!stopped.ok)
+			return stopped;
+		return result(true, 'disabled', '服务已停用');
+	}
+
+	if (!already_prepared) {
+		let checked = prepare();
+		if (!checked.ok)
+			return checked;
+	}
+	let stopped = stop_daemon();
+	if (!stopped.ok)
+		return stopped;
+	init_action('enable');
+	let rc = init_action('start');
+	if (rc != 0 || !init_status())
+		return result(false, 'service_restart_failed', '配置有效，但无法确认服务已重新启动');
+	return result(true, 'service_restarted', '配置有效，服务已重新启动');
+}
+
+function apply_credentials() {
+	let current = stat(CREDENTIAL_FILE);
+	let backup = stat(CREDENTIAL_BACKUP);
+	if (backup) {
+		if (!current) {
+			if (!rename(CREDENTIAL_BACKUP, CREDENTIAL_FILE))
+				return result(false, 'credentials_recovery_failed', '检测到未完成的凭据更新，但无法恢复旧凭据');
+			current = stat(CREDENTIAL_FILE);
+		}
+		else {
+			unlink(CREDENTIAL_BACKUP);
+		}
+	}
+
+	let candidate = parse_json_file(CREDENTIAL_CANDIDATE);
+	if (!candidate || !trim(candidate.username || '') || !candidate.password) {
+		unlink(CREDENTIAL_CANDIDATE);
+		return result(false, 'credentials_invalid', '候选账号或密码为空');
+	}
+
+	unlink(RUNTIME_CANDIDATE);
+	let built = build_config(CREDENTIAL_CANDIDATE, RUNTIME_CANDIDATE, true);
+	if (!built.ok) {
+		unlink(CREDENTIAL_CANDIDATE);
+		return built;
+	}
+	let checked = validate(RUNTIME_CANDIDATE);
+	if (!checked.ok) {
+		unlink(CREDENTIAL_CANDIDATE);
+		unlink(RUNTIME_CANDIDATE);
+		return result(false, 'config_invalid', '新凭据与当前设置组成的配置未通过校验，旧凭据和旧进程保持不变', {
+			validation: checked.result || checked,
+		});
+	}
+
+	let had_current = !!current;
+	if (had_current && !rename(CREDENTIAL_FILE, CREDENTIAL_BACKUP)) {
+		unlink(CREDENTIAL_CANDIDATE);
+		unlink(RUNTIME_CANDIDATE);
+		return result(false, 'credentials_backup_failed', '无法安全备份旧凭据，新凭据未启用');
+	}
+
+	if (!rename(CREDENTIAL_CANDIDATE, CREDENTIAL_FILE)) {
+		if (had_current)
+			rename(CREDENTIAL_BACKUP, CREDENTIAL_FILE);
+		unlink(CREDENTIAL_CANDIDATE);
+		unlink(RUNTIME_CANDIDATE);
+		return result(false, 'credentials_activate_failed', '无法保存新凭据');
+	}
+	chmod(CREDENTIAL_FILE, 0600);
+
+	if (!rename(RUNTIME_CANDIDATE, RUNTIME_CONFIG)) {
+		unlink(CREDENTIAL_FILE);
+		let restored = !had_current || rename(CREDENTIAL_BACKUP, CREDENTIAL_FILE);
+		unlink(RUNTIME_CANDIDATE);
+		if (!restored)
+			return result(false, 'credentials_rollback_failed', '运行配置未启用，且旧凭据自动恢复失败；服务仍保持原进程，请立即重新保存凭据');
+		return result(false, 'config_activate_failed', '无法启用运行配置，新凭据未生效，旧凭据已恢复');
+	}
+	chmod(RUNTIME_CONFIG, 0600);
+	unlink(CREDENTIAL_BACKUP);
+
+	if (enabled())
+		return restart_service(true);
+	return result(true, 'credentials_saved', '凭据已安全保存；服务仍保持停用');
+}
+
+function clear_credentials() {
+	let uci = cursor();
+	uci.set(APP, 'main', 'enabled', '0');
+	uci.commit(APP);
+	uci.unload(APP);
+	init_action('disable');
+	let stopped = stop_daemon();
+	if (!stopped.ok)
+		return result(false, 'disabled_stop_failed', '服务已设为停用，但仍无法确认进程停止；为避免内存中的凭据继续认证，凭据文件尚未删除', { stop: stopped });
+	unlink(CREDENTIAL_FILE);
+	unlink(CREDENTIAL_CANDIDATE);
+	unlink(CREDENTIAL_BACKUP);
+	unlink(RUNTIME_CONFIG);
+	unlink(RUNTIME_CANDIDATE);
+	return result(true, 'credentials_cleared', '凭据已清除，服务已停用');
+}
+
+function discover_or_services(action) {
+	let built = read_only_config();
+	if (!built.ok)
+		return built;
+	let out = core(action, READONLY_CONFIG);
+	unlink(READONLY_CONFIG);
+	return out;
+}
+
+function once() {
+	if (init_status())
+		return result(false, 'managed_by_daemon', '守护服务正在运行，无需另行执行一次认证');
+	let checked = prepare();
+	return checked.ok ? core('once', RUNTIME_CONFIG) : checked;
+}
+
+function refresh() {
+	let checked = prepare();
+	if (!checked.ok)
+		return checked;
+	let should_restart = enabled();
+	let stopped = stop_daemon();
+	if (!stopped.ok)
+		return stopped;
+	let refreshed = core('refresh', RUNTIME_CONFIG);
+	if (should_restart) {
+		init_action('enable');
+		if (init_action('start') != 0 || !init_status())
+			return result(false, 'refresh_restart_failed', '刷新操作已经结束，但守护服务重新启动失败', { refresh: refreshed });
+	}
+	return refreshed;
+}
+
+function logout_and_disable() {
+	let checked = stat(RUNTIME_CONFIG) ? result(true, 'existing_runtime', '使用现有运行配置注销') : prepare();
+
+	let uci = cursor();
+	uci.set(APP, 'main', 'enabled', '0');
+	uci.commit(APP);
+	uci.unload(APP);
+	init_action('disable');
+	let stopped = stop_daemon();
+	if (!stopped.ok)
+		return result(false, 'disabled_stop_failed', '服务已设为停用，但无法确认进程停止，因此没有执行门户注销', { stop: stopped });
+	if (!checked.ok)
+		return result(false, 'disabled_without_logout', '服务已停用，但没有可用配置执行门户注销', { prepare: checked });
+	return core('logout', RUNTIME_CONFIG);
+}
+
+function redact(line) {
+	let out = line;
+	out = replace(out, /("(username|password|userIndex|userId|queryString|token|mac|nasip)"[[:space:]]*:[[:space:]]*)"[^"]*"/gi, '$1"[已隐藏]"');
+	out = replace(out, /((username|password|userIndex|userId|queryString|token|mac|nasip)[[:space:]]*[=:][[:space:]]*)[^,[:space:]}]*/gi, '$1[已隐藏]');
+	out = replace(out, /([?&](username|password|userIndex|userId|token|mac|nasip)=)[^&[:space:]]*/gi, '$1[已隐藏]');
+	out = replace(out, /(https?:\/\/[^?[:space:]]+)[?][^[:space:]]*/gi, '$1?[已隐藏]');
+	out = replace(out, /([0-9a-f]{2}:){5}[0-9a-f]{2}/gi, '[MAC 已隐藏]');
+	out = replace(out, /[0-9a-f]{64,}/gi, '[长密文已隐藏]');
+	return out;
+}
+
+function logs() {
+	let captured = run_capture("TZ=\"$(cat /tmp/TZ 2>/dev/null || cat /etc/TZ 2>/dev/null)\" /sbin/logread -l 200 -e 'ruijie-auth' 2>/dev/null");
+	if (captured.exitcode != 0)
+		return result(false, 'logs_read_failed', '无法读取系统日志，请检查 logread 和系统日志服务', { lines: [] });
+	let lines = [];
+	for (let line in split(captured.stdout || '', '\n'))
+		if (match(line, /[[:space:]]ruijie-auth(\[[0-9]+\])?:[[:space:]]/))
+			push(lines, redact(line));
+	return result(true, 'logs', '最近运行日志', { lines });
+}
+
+function status() {
+	let core_status = parse_core_output(run_capture(BIN + ' status --state-file ' + STATE_FILE + ' 2>/dev/null'));
+	return result(true, 'status', '运行状态', {
+		enabled: enabled(),
+		running: init_status(),
+		core: core_status.result || null,
+		build: parse_json_file(BUILD_INFO) || {},
+	});
+}
+
+let action = ARGV[0] || '';
+let output;
+
+switch (action) {
+case 'prepare':
+	output = prepare();
+	break;
+case 'apply-credentials':
+	output = apply_credentials();
+	break;
+case 'clear-credentials':
+	output = clear_credentials();
+	break;
+case 'status':
+	output = status();
+	break;
+case 'discover':
+case 'services':
+	output = discover_or_services(action);
+	break;
+case 'once':
+	output = once();
+	break;
+case 'refresh':
+	output = refresh();
+	break;
+case 'logout-and-disable':
+	output = logout_and_disable();
+	break;
+case 'restart':
+	output = restart_service(false);
+	break;
+case 'logs':
+	output = logs();
+	break;
+default:
+	output = result(false, 'invalid_action', '不支持的系统适配操作');
+}
+
+print(sprintf('%J\n', output));
+exit(output.ok ? 0 : 1);

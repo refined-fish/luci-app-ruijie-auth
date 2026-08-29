@@ -1,0 +1,30 @@
+{
+	"luci-app-ruijie-auth": {
+		"description": "允许管理锐捷自动认证",
+		"read": {
+			"ubus": {
+				"luci.ruijie-auth": [
+					"status",
+					"credential_status",
+					"discover",
+					"services",
+					"logs"
+				]
+			},
+			"uci": [ "ruijie-auth" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.ruijie-auth": [
+					"apply_credentials",
+					"clear_credentials",
+					"once",
+					"refresh",
+					"logout_and_disable",
+					"restart"
+				]
+			},
+			"uci": [ "ruijie-auth" ]
+		}
+	}
+}

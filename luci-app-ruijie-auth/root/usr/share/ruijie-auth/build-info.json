@@ -1,0 +1,5 @@
+{
+	"package_version": "@PACKAGE_VERSION@",
+	"core_version": "@CORE_VERSION@",
+	"core_target": "OpenWrt package"
+}

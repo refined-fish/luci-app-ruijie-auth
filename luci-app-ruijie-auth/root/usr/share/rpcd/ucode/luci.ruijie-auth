@@ -1,0 +1,208 @@
+#!/usr/bin/ucode
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+'use strict';
+
+import {
+	chmod, mkdir, open, popen, readfile, rmdir, stat, unlink
+} from 'fs';
+
+const CONTROL = '/usr/libexec/ruijie-auth-control';
+const CREDENTIAL_DIR = '/etc/ruijie-auth';
+const CREDENTIAL_FILE = CREDENTIAL_DIR + '/credentials.json';
+const CREDENTIAL_CANDIDATE = CREDENTIAL_DIR + '/credentials.json.candidate';
+const LOCK_DIR = '/var/lock/ruijie-auth-rpc.lock';
+const LOCK_OWNER = LOCK_DIR + '/owner';
+
+const ACTIONS = {
+	status: 'status',
+	apply_credentials: 'apply-credentials',
+	discover: 'discover',
+	services: 'services',
+	once: 'once',
+	refresh: 'refresh',
+	logout_and_disable: 'logout-and-disable',
+	restart: 'restart',
+	logs: 'logs',
+	clear_credentials: 'clear-credentials',
+};
+
+function response(ok, code, message) {
+	return { ok, code, message };
+}
+
+function call_control(action) {
+	let command = ACTIONS[action];
+	if (!command)
+		return response(false, 'invalid_action', '后端拒绝了未列入白名单的操作');
+
+	let fd = popen(CONTROL + ' ' + command + ' 2>/dev/null', 'r');
+	if (!fd)
+		return response(false, 'control_unavailable', '无法启动系统适配程序');
+	let stdout = trim(fd.read('all') || '');
+	fd.close();
+	if (!stdout)
+		return response(false, 'empty_control_output', '系统适配程序没有返回结果');
+	try {
+		return json(stdout);
+	}
+	catch (e) {
+		return response(false, 'invalid_control_output', '系统适配程序返回了无法解析的结果');
+	}
+}
+
+function process_identity(path) {
+	let record = readfile(path + '/stat');
+	// /proc/PID/stat 的第 22 字段是进程启动时间。PID 与启动时间同时
+	// 匹配可避免 PID 复用时把新进程误当成旧锁所有者。
+	let parsed = record && match(record, /^([0-9]+) [(][^)]*[)] [^ ]+ ([^ ]+ ){18}([^ ]+)/);
+	return parsed ? parsed[1] + ':' + parsed[3] : null;
+}
+
+function lock_owner() {
+	return trim(readfile(LOCK_OWNER) || '');
+}
+
+function remove_owned_lock(owner) {
+	if (!owner || lock_owner() != owner)
+		return false;
+	unlink(LOCK_OWNER);
+	return rmdir(LOCK_DIR) === true;
+}
+
+function acquire_lock() {
+	let self = process_identity('/proc/self');
+	if (!self)
+		return null;
+
+	for (let attempt = 0; attempt < 2; attempt++) {
+		if (mkdir(LOCK_DIR, 0700) === true) {
+			let fd = open(LOCK_OWNER, 'wxe', 0600);
+			if (fd && fd.write(self + '\n') !== null) {
+				fd.close();
+				chmod(LOCK_OWNER, 0600);
+				return self;
+			}
+			if (fd)
+				fd.close();
+			unlink(LOCK_OWNER);
+			rmdir(LOCK_DIR);
+			return null;
+		}
+
+		let owner = lock_owner();
+		let fields = split(owner, ':');
+		let active = length(fields) == 2 && match(fields[0], /^[0-9]+$/) &&
+			process_identity('/proc/' + fields[0]) == owner;
+		if (active || attempt > 0)
+			return null;
+
+		// 只有 /proc 身份确认原所有者已经消失，且删除前 owner 未改变时，
+		// 才回收崩溃留下的锁。不再使用会让合法长请求失锁的固定超时。
+		if (!remove_owned_lock(owner))
+			return null;
+	}
+	return null;
+}
+
+function release_lock(owner) {
+	remove_owned_lock(owner);
+}
+
+function save_candidate(username, password) {
+	let info = stat(CREDENTIAL_DIR);
+	if (!info)
+		mkdir(CREDENTIAL_DIR, 0700);
+	info = stat(CREDENTIAL_DIR);
+	if (!info || info.type != 'directory')
+		return false;
+	chmod(CREDENTIAL_DIR, 0700);
+
+	unlink(CREDENTIAL_CANDIDATE);
+	let fd = open(CREDENTIAL_CANDIDATE, 'wxe', 0600);
+	if (!fd)
+		return false;
+	let written = fd.write(sprintf('%J\n', {
+		schema_version: 1,
+		username,
+		password,
+	}));
+	fd.close();
+	chmod(CREDENTIAL_CANDIDATE, 0600);
+	return written !== null;
+}
+
+function apply_credentials(request) {
+	let username = request.args?.username;
+	let password = request.args?.password;
+	if (type(username) != 'string' || type(password) != 'string')
+		return response(false, 'credentials_invalid', '账号和密码必须同时填写');
+	username = trim(username);
+	if (!username || !password)
+		return response(false, 'credentials_invalid', '账号和密码必须同时填写');
+	if (length(username) > 256 || length(password) > 1024)
+		return response(false, 'credentials_too_long', '账号或密码长度超出安全限制');
+	if (index(username, '\u0000') >= 0 || index(password, '\u0000') >= 0)
+		return response(false, 'credentials_invalid', '账号或密码含有不支持的字符');
+
+	let owner = acquire_lock();
+	if (!owner)
+		return response(false, 'busy', '另一个配置操作正在进行，请稍后重试');
+
+	let out;
+	try {
+		if (!save_candidate(username, password))
+			out = response(false, 'credentials_write_failed', '无法安全写入候选凭据');
+		else
+			out = call_control('apply_credentials');
+	}
+	catch (e) {
+		unlink(CREDENTIAL_CANDIDATE);
+		out = response(false, 'credentials_apply_failed', '保存凭据时发生内部错误');
+	}
+	unlink(CREDENTIAL_CANDIDATE);
+	release_lock(owner);
+	return out;
+}
+
+function credential_status() {
+	let info = stat(CREDENTIAL_FILE);
+	return {
+		ok: true,
+		configured: !!info && info.type == 'file' && info.size > 0,
+	};
+}
+
+function locked_action(name) {
+	let owner = acquire_lock();
+	if (!owner)
+		return response(false, 'busy', '另一个配置操作正在进行，请稍后重试');
+	let out;
+	try {
+		out = call_control(name);
+	}
+	catch (e) {
+		out = response(false, 'action_failed', '执行操作时发生内部错误');
+	}
+	release_lock(owner);
+	return out;
+}
+
+const methods = {
+	status: { call: function() { return call_control('status'); } },
+	credential_status: { call: credential_status },
+	apply_credentials: {
+		args: { username: 'String', password: 'String' },
+		call: apply_credentials,
+	},
+	clear_credentials: { call: function() { return locked_action('clear_credentials'); } },
+	discover: { call: function() { return locked_action('discover'); } },
+	services: { call: function() { return locked_action('services'); } },
+	once: { call: function() { return locked_action('once'); } },
+	refresh: { call: function() { return locked_action('refresh'); } },
+	logout_and_disable: { call: function() { return locked_action('logout_and_disable'); } },
+	restart: { call: function() { return locked_action('restart'); } },
+	logs: { call: function() { return call_control('logs'); } },
+};
+
+return { 'luci.ruijie-auth': methods };

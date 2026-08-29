@@ -1,0 +1,20 @@
+# Credentials, captures and runtime state.
+*.har
+config.json
+*.credentials.json
+*.state.json
+*.log
+
+# Build trees, caches and deliverables.
+/.tmp/
+/bin/
+/dist/
+/binaries/
+/output/
+*.apk
+*.ipk
+*.bin
+*.img
+*.iso
+__pycache__/
+*.pyc

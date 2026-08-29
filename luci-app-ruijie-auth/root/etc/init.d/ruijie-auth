@@ -1,0 +1,71 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+USE_PROCD=1
+START=99
+STOP=10
+
+NAME='ruijie-auth'
+PROG='/usr/bin/ruijie-auth'
+CONTROL='/usr/libexec/ruijie-auth-control'
+CONFIG='/var/run/ruijie-auth/config.json'
+
+is_enabled() {
+	local enabled
+	config_load "$NAME"
+	config_get_bool enabled main enabled 0
+	[ "$enabled" -eq 1 ]
+}
+
+start_instance() {
+	procd_open_instance main
+	procd_set_param command "$PROG" run --config "$CONFIG"
+	# OpenWrt keeps its configured POSIX timezone in /tmp/TZ (with /etc/TZ
+	# usually pointing there). Go's time.Local cannot rely on /etc/TZ alone,
+	# so pass the device timezone explicitly to the daemon. This makes
+	# scheduled refresh times follow the router rather than UTC.
+	local timezone
+	timezone="$(cat /tmp/TZ 2>/dev/null)"
+	[ -n "$timezone" ] || timezone="$(cat /etc/TZ 2>/dev/null)"
+	[ -n "$timezone" ] && procd_set_param env TZ="$timezone"
+	procd_set_param respawn 3600 5 5
+	procd_set_param term_timeout 10
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+start_service() {
+	is_enabled || return 0
+
+	"$CONTROL" prepare >/dev/null 2>&1 || {
+		logger -t "$NAME" '配置或凭据校验失败，服务未启动；请在 LuCI 中检查设置'
+		return 1
+	}
+
+	start_instance
+}
+
+reload_service() {
+	if ! is_enabled; then
+		stop
+		if procd_running "$NAME" main; then
+			logger -t "$NAME" '服务已配置为停用，但旧守护进程仍在运行'
+			return 1
+		fi
+		return 0
+	fi
+
+	# 先验证候选配置。验证失败时不停止仍在工作的旧进程。
+	"$CONTROL" prepare >/dev/null 2>&1 || return 1
+	stop
+	if procd_running "$NAME" main; then
+		logger -t "$NAME" '旧守护进程未能安全停止，已取消启动新实例'
+		return 1
+	fi
+	start_instance
+}
+
+stop_service() {
+	return 0
+}
