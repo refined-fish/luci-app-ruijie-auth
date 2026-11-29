@@ -42,10 +42,10 @@ const callRestart = rpc.declare({
 });
 
 const DEFAULT_PROBES = [
-	{ url: 'http://connectivitycheck.gstatic.com/generate_204', status: '204' },
-	{ url: 'http://www.gstatic.com/generate_204', status: '204' },
-	{ url: 'http://www.msftconnecttest.com/connecttest.txt', status: '200', body_equals: 'Microsoft Connect Test' },
+	{ url: 'http://connectivitycheck.platform.hicloud.com/generate_204', status: '204' },
+	{ url: 'http://wifi.vivo.com.cn/generate_204', status: '204' },
 	{ url: 'http://captive.apple.com/hotspot-detect.html', status: '200', body_contains: 'Success' },
+	{ url: 'http://www.msftconnecttest.com/connecttest.txt', status: '200', body_equals: 'Microsoft Connect Test' },
 ];
 
 function messageText(code) {
@@ -78,7 +78,8 @@ function messageText(code) {
 		portal_context_unavailable: '没有可用的门户上下文执行注销',
 		portal_discovered: '已发现受支持的认证门户',
 		portal_not_rediscovered: '注销后暂未重新发现认证门户',
-		portal_unsupported: '发现的认证页面不是当前支持的 ePortal 类型',
+		portal_unreachable: '认证门户暂时无法连接，将按退避策略自动重试',
+		portal_unsupported: '门户响应暂不符合受支持的 ePortal 协议，将低频复查且未发送凭据',
 		portal_untrusted: '门户主机不在可信列表中，已拒绝发送凭据',
 		probe_failed: '已检测到受限网络，正在等待达到连续失败阈值',
 		refresh_context_unavailable: '当前缺少安全刷新所需的门户信息，旧会话未被中断',
@@ -347,7 +348,7 @@ return view.extend({
 
 	render(data) {
 		let m = new form.Map('ruijie-auth', '锐捷自动认证',
-			'填写非敏感设置和认证凭据后，点击页面底部“保存并应用”。账号密码不会写入 UCI，也不会在重新打开页面时显示。若路由器启用了代理、透明代理或 VPN，请把本插件的探针地址和认证门户设置为直连，或加入代理绕过列表，避免认证流量被代理接管。');
+			'只需填写账号、密码和接入服务（渠道），启用后点击页面底部“保存并应用”即可长期维持在线。账号密码不会写入 UCI，也不会在重新打开页面时显示。若路由器启用了代理、透明代理或 VPN，请把本插件的探针地址和认证门户设置为直连，或加入代理绕过列表，避免认证流量被代理接管。');
 		this._map = m;
 		if (this._showAdvanced == null)
 			this._showAdvanced = false;
@@ -362,21 +363,56 @@ return view.extend({
 		this._enabledOption = o;
 		this._credentialsConfigured = !!(data[2] && data[2].configured);
 
-		o = s.option(form.Value, 'service', '接入服务',
-			'填写当前门户显示的接入服务名称。可先点击上方“发现接入服务”；下拉列表为空时也可按门户原文手工填写。');
+		o = s.option(form.Value, '_username', '账号',
+			'页面不会读取已有账号。留空表示保持已有凭据；更新时账号和密码必须同时重新填写。');
+		o.rmempty = true;
+		o.placeholder = data[2] && data[2].configured ? '已配置；留空不修改' : '请输入账号';
+		transientValue(o, 'off');
+		this._usernameOption = o;
+
+		o = s.option(form.Value, '_password', '密码',
+			'只会提交给路由器本机后端并保存为 0600 文件。浏览器仍可能自行询问是否保存密码。');
+		o.password = true;
+		o.rmempty = true;
+		o.placeholder = data[2] && data[2].configured ? '已配置；留空不修改' : '请输入密码';
+		transientValue(o, 'new-password');
+		this._passwordOption = o;
+
+		o = s.option(form.Value, 'service', '接入服务（渠道）',
+			'填写或选择当前认证门户提供的接入服务名称。可先点击上方“发现接入服务”刷新下拉列表，也可直接手工填写门户原文。');
 		o.rmempty = false;
 		for (let service of coreServices({ result: data[1] && data[1].core }))
 			o.value(service.name, service.display_name || service.name);
 
-		o = s.option(form.ListValue, 'password_mode', '密码传输方式',
-			'普通用户选择“自动”。程序会读取门户当前能力，优先使用门户要求的方式。');
+		o = s.option(form.Button, '_clear_credentials', '清除凭据',
+			'会同时停用守护服务，避免无凭据时反复尝试。');
+		o.inputtitle = '清除账号和密码';
+		o.inputstyle = 'remove';
+		o.onclick = () => this.confirmAction('清除认证凭据', '账号和密码将从路由器中删除，服务也会停用。此操作无法撤销；成功后页面会重新载入，尚未保存的普通设置会被丢弃。', callClearCredentials, null, true);
+
+		o = s.option(form.Flag, '_show_advanced', '显示高级设置',
+			'普通用户保持关闭即可，默认参数已针对长期稳健在线和防风控调优。');
+		o.default = o.disabled;
+		let viewInstance = this;
+		o.cfgvalue = function() { return viewInstance._showAdvanced ? '1' : '0'; };
+		o.onchange = function(ev, sectionId, value) { viewInstance._showAdvanced = value == '1'; };
+		o.write = function() {};
+		o.remove = function() {};
+
+		function advanced(option) {
+			option.depends('_show_advanced', '1');
+			return option;
+		}
+
+		o = advanced(s.option(form.ListValue, 'password_mode', '密码传输方式',
+			'普通用户保持“自动”即可。程序会读取门户当前能力，优先使用门户要求的方式。'));
 		o.value('auto', '自动（推荐）');
 		o.value('encrypted', '仅允许加密传输');
 		o.value('plaintext', '允许明文传输（兼容旧门户）');
 		o.default = 'auto';
 		o.rmempty = false;
 
-		o = s.option(form.ListValue, 'mode', '保持在线方式');
+		o = advanced(s.option(form.ListValue, 'mode', '保持在线方式'));
 		o.value('guard', '连续守护（推荐）');
 		o.value('scheduled', '只在指定时间主动刷新');
 		o.value('guard_and_scheduled', '连续守护，并在指定时间刷新');
@@ -394,55 +430,20 @@ return view.extend({
 			let values = Array.isArray(value) ? value : [ value ];
 			return values.every((v) => /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v)) || '时间必须使用 HH:MM，例如 04:15';
 		};
-		o.depends('mode', 'scheduled');
-		o.depends('mode', 'guard_and_scheduled');
+		o.depends({ _show_advanced: '1', mode: 'scheduled' });
+		o.depends({ _show_advanced: '1', mode: 'guard_and_scheduled' });
 		this._refreshAtOption = o;
 
-		o = s.option(form.Value, '_username', '账号',
-			'页面不会读取已有账号。留空表示保持已有凭据；更新时账号和密码必须同时重新填写。');
-		o.rmempty = true;
-		o.placeholder = data[2] && data[2].configured ? '已配置；留空不修改' : '请输入账号';
-		transientValue(o, 'off');
-		this._usernameOption = o;
-
-		o = s.option(form.Value, '_password', '密码',
-			'只会提交给路由器本机后端并保存为 0600 文件。浏览器仍可能自行询问是否保存密码。');
-		o.password = true;
-		o.rmempty = true;
-		o.placeholder = data[2] && data[2].configured ? '已配置；留空不修改' : '请输入密码';
-		transientValue(o, 'new-password');
-		this._passwordOption = o;
-
-		o = s.option(form.Button, '_clear_credentials', '清除凭据',
-			'会同时停用守护服务，避免无凭据时反复尝试。');
-		o.inputtitle = '清除账号和密码';
-		o.inputstyle = 'remove';
-		o.onclick = () => this.confirmAction('清除认证凭据', '账号和密码将从路由器中删除，服务也会停用。此操作无法撤销；成功后页面会重新载入，尚未保存的普通设置会被丢弃。', callClearCredentials, null, true);
-
-		o = s.option(form.Flag, '_show_advanced', '显示高级设置',
-			'普通用户保持关闭即可。错误的高级参数可能造成频繁重试或错误判断网络状态。');
-		o.default = o.disabled;
-		let viewInstance = this;
-		o.cfgvalue = function() { return viewInstance._showAdvanced ? '1' : '0'; };
-		o.onchange = function(ev, sectionId, value) { viewInstance._showAdvanced = value == '1'; };
-		o.write = function() {};
-		o.remove = function() {};
-
-		function advanced(option) {
-			option.depends('_show_advanced', '1');
-			return option;
-		}
-
 		o = advanced(s.option(form.Value, 'probe_interval', '联网探测间隔',
-			'每隔多久检查一次互联网，默认 60s。支持 ms、s、m、h，例如 30s、2m。'));
-		o.default = '60s';
+			'每隔多久检查一次互联网，默认 30s。支持 ms、s、m、h，例如 30s、2m。'));
+		o.default = '30s';
 		o.rmempty = false;
 		o.validate = function(sectionId, value) { return positiveDuration(value); };
 
 		o = advanced(s.option(form.Value, 'failure_threshold', '连续失败次数',
-			'达到该次数后才认为掉线，避免一次探测波动触发重登。范围 1～20，默认 3。'));
+			'达到该次数后才认为掉线，避免一次探测波动触发重登。范围 1～20，默认 2。'));
 		o.datatype = 'range(1,20)';
-		o.default = '3';
+		o.default = '2';
 		o.rmempty = false;
 
 		o = advanced(s.option(form.Value, 'request_timeout', '单次请求超时',
@@ -554,18 +555,25 @@ return view.extend({
 		};
 	},
 
+	effectiveValue(option, key, fallback) {
+		let value = option ? option.formvalue('main') : null;
+		if (value == null)
+			value = uci.get('ruijie-auth', 'main', key);
+		return value == null ? fallback : value;
+	},
+
 	configurationIssue(ignoreProbeCount, hasNewCredentials) {
 		let enabled = this._enabledOption.formvalue('main') == '1';
 		if (enabled && !this._credentialsConfigured && !hasNewCredentials)
 			return '启用自动认证前必须同时填写账号和密码';
-		let mode = this._modeOption.formvalue('main') || 'guard';
-		let refreshAt = this._refreshAtOption.formvalue('main');
+		let mode = this.effectiveValue(this._modeOption, 'mode', 'guard') || 'guard';
+		let refreshAt = this.effectiveValue(this._refreshAtOption, 'refresh_at', []);
 		let refreshValues = Array.isArray(refreshAt) ? refreshAt.filter((value) => !!value) : (refreshAt ? [ refreshAt ] : []);
 		if ((mode == 'scheduled' || mode == 'guard_and_scheduled') && !refreshValues.length)
 			return '选择了计划刷新模式后，至少要填写一个计划刷新时间';
 
-		let retryInitial = durationMilliseconds(this._retryInitialOption.formvalue('main'));
-		let retryMax = durationMilliseconds(this._retryMaxOption.formvalue('main'));
+		let retryInitial = durationMilliseconds(this.effectiveValue(this._retryInitialOption, 'retry_initial', '5s'));
+		let retryMax = durationMilliseconds(this.effectiveValue(this._retryMaxOption, 'retry_max', '5m'));
 		if (retryInitial != null && retryMax != null && retryInitial > retryMax)
 			return '“最长重试等待”不能小于“首次重试等待”';
 

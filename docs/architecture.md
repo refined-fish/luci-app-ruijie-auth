@@ -19,7 +19,7 @@
 | `luci-app-ruijie-auth/root/etc/init.d/ruijie-auth` | procd 启停，先生成并验证配置再替换进程 |
 | `luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-control` | UCI 到 JSON、固定核心动作、服务事务和日志脱敏 |
 | `luci-app-ruijie-auth/root/usr/share/rpcd/ucode/luci.ruijie-auth` | 固定 RPC 白名单、凭据候选文件和并发锁 |
-| `luci-app-ruijie-auth/htdocs/.../config.js` | 状态、操作、非敏感表单和不回读凭据输入 |
+| `luci-app-ruijie-auth/htdocs/.../config.js` | 状态、快捷操作、极简常用设置（账号、密码、接入服务）、高级折叠设置与不回读凭据输入 |
 | `luci-app-ruijie-auth/htdocs/.../log.js` | 固定最近 200 条日志和轮询界面 |
 
 用户在 `menuconfig` 中选择 `luci-app-ruijie-auth` 时，包依赖会自动选择 `ruijie-auth`。核心包由目标构建树下载、校验并交叉编译；包格式和目标 ABI 由该构建树决定。
@@ -63,6 +63,7 @@ UCI、公开文档、测试夹具和日志样例均不得包含真实账号、�
 - 核心版本使用 SemVer 标签。Release 必须提供文件名稳定的确定性源码归档，feed 使用真实 SHA-256；禁止 `PKG_HASH:=skip`。
 - 核心包与 LuCI 包分别维护 `PKG_VERSION` 和 `PKG_RELEASE`。只修改某一包的打包内容时，只递增对应 release。
 - 更新核心版本时，同步更新核心包版本、归档哈希、Go 版本注入值，以及 LuCI 构建信息中的兼容核心版本。
+- 普通验证在 Windows 可运行 `pwsh -File tests/check.ps1`，在 Linux/构建环境可运行 `sh tests/check.sh`。
 - 核心包必须使用 `$(TOPDIR)/feeds/packages/lang/golang/golang-package.mk` 和 `golang/host`，不能依赖开发机预装 Go 交叉编译目标程序。
 - LuCI 包必须保持 `LUCI_PKGARCH:=all`，不得重新嵌入目标相关二进制。
 - 本仓库只维护普通 feed 结构；不要恢复固定 SDK 锁、SDK 签名证据或固定多目标构建矩阵。

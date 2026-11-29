@@ -93,7 +93,7 @@ grep -q 'res\.ok !== true' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/
 grep -Fq 'procd_running "$NAME" main' "$LUCI/root/etc/init.d/ruijie-auth"
 
 grep -q '^PKG_NAME:=ruijie-auth$' "$CORE/Makefile"
-grep -q '^PKG_VERSION:=0\.1\.2$' "$CORE/Makefile"
+grep -q '^PKG_VERSION:=0\.2\.0$' "$CORE/Makefile"
 grep -Fq 'PKG_SOURCE_URL:=https://github.com/refined-fish/ruijie-auth/releases/download/v$(PKG_VERSION)' "$CORE/Makefile"
 grep -q '^PKG_BUILD_DEPENDS:=golang/host$' "$CORE/Makefile"
 grep -Fq 'include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk' "$CORE/Makefile"

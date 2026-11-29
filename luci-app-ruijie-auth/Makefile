@@ -3,12 +3,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ruijie-auth
-PKG_VERSION:=0.1.1
-PKG_RELEASE:=3
+PKG_VERSION:=0.2.0
+PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=ruijie-auth maintainers
 
-CORE_VERSION:=0.1.2
+CORE_VERSION:=0.2.0
 
 LUCI_TITLE:=锐捷自动认证
 LUCI_DESCRIPTION:=锐捷 ePortal 自动认证的 LuCI、UCI、rpcd 与 procd 集成
