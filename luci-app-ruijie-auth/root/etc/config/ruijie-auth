@@ -1,17 +1,11 @@
 config ruijie_auth 'main'
 	option enabled '0'
-	option password_mode 'auto'
 	option service ''
-	option mode 'guard'
-	option probe_interval '30s'
-	option failure_threshold '2'
-	option request_timeout '8s'
-	option retry_initial '5s'
-	option retry_max '5m'
-	option refresh_delay '3s'
-	option portal_hint ''
-	option kick_other_sessions '0'
-	option allow_unverified_scheduled_refresh '0'
+	option probe_interval '5s'
+	option failure_threshold '1'
+	option request_timeout '5s'
+	option retry_initial '1m'
+	option retry_max '3m'
 
 config probe
 	option url 'http://connectivitycheck.platform.hicloud.com/generate_204'
@@ -30,4 +24,3 @@ config probe
 	option url 'http://www.msftconnecttest.com/connecttest.txt'
 	option status '200'
 	option body_equals 'Microsoft Connect Test'
-

@@ -4,7 +4,7 @@
 
 ## 项目边界
 
-- 核心仓库负责认证协议、接入服务发现、认证/注销/刷新、守护状态机和跨平台命令行程序。
+- 核心仓库负责认证协议、接入服务发现、认证/注销和极简连续守护状态机。
 - 本仓库是普通 OpenWrt feed，负责核心源码包配方以及 LuCI、UCI、rpcd 和 procd 集成。
 - 本仓库不复制 Go 源码、不注入预编译核心，也不让 LuCI 猜测门户协议、接入服务内部值或认证结果。
 - feed 不锁定 OpenWrt/ImmortalWrt 发行版、SDK 或目标架构。兼容性取决于当前构建树提供的 LuCI、ucode 和 Go 打包接口，应通过代表性目标持续验证。
@@ -19,7 +19,7 @@
 | `luci-app-ruijie-auth/root/etc/init.d/ruijie-auth` | procd 启停，先生成并验证配置再替换进程 |
 | `luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-control` | UCI 到 JSON、固定核心动作、服务事务和日志脱敏 |
 | `luci-app-ruijie-auth/root/usr/share/rpcd/ucode/luci.ruijie-auth` | 固定 RPC 白名单、凭据候选文件和并发锁 |
-| `luci-app-ruijie-auth/htdocs/.../config.js` | 状态、快捷操作、极简常用设置（账号、密码、接入服务）、高级折叠设置与不回读凭据输入 |
+| `luci-app-ruijie-auth/htdocs/.../config.js` | 状态、快捷操作、极简常用设置（启用、账号、密码、接入服务）、高级折叠设置与不回读凭据输入 |
 | `luci-app-ruijie-auth/htdocs/.../log.js` | 固定最近 200 条日志和轮询界面 |
 
 用户在 `menuconfig` 中选择 `luci-app-ruijie-auth` 时，包依赖会自动选择 `ruijie-auth`。核心包由目标构建树下载、校验并交叉编译；包格式和目标 ABI 由该构建树决定。
@@ -43,7 +43,7 @@ UCI、公开文档、测试夹具和日志样例均不得包含真实账号、�
 
 ```text
 只读：status, credential_status, discover, services, logs
-写入：apply_credentials, clear_credentials, once, refresh,
+写入：apply_credentials, clear_credentials, once,
       logout_and_disable, restart
 ```
 
@@ -53,7 +53,6 @@ UCI、公开文档、测试夹具和日志样例均不得包含真实账号、�
 
 - `discover/services` 不提交凭据；
 - 守护运行时 `once` 返回 `managed_by_daemon`；
-- `refresh` 确认守护已经停止才刷新，随后恢复原本已启用的守护；
 - `logout_and_disable` 先持久停用服务再注销，避免守护立即重登；
 - `clear_credentials` 同时停用服务；
 - 日志后端固定 `logread -l 200 -e ruijie-auth`，返回前再次脱敏。
@@ -77,7 +76,7 @@ UCI、公开文档、测试夹具和日志样例均不得包含真实账号、�
 4. rpcd 并发锁、候选凭据事务和失败清理；
 5. procd 启停、reload、respawn 及安装后默认禁用；
 6. LuCI Save & Apply 时序、日志轮询、升级保留和普通卸载清理；
-7. 受支持接入服务上的发现、认证、计划刷新和断网恢复。
+7. 受支持接入服务上的发现、认证与断网快速恢复。
 
 ## 修改检查表
 

@@ -19,7 +19,6 @@
 					"apply_credentials",
 					"clear_credentials",
 					"once",
-					"refresh",
 					"logout_and_disable",
 					"restart"
 				]

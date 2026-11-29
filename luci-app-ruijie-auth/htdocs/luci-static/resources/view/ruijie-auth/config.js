@@ -31,9 +31,6 @@ const callServices = rpc.declare({
 const callOnce = rpc.declare({
 	object: 'luci.ruijie-auth', method: 'once', expect: { '': {} }
 });
-const callRefresh = rpc.declare({
-	object: 'luci.ruijie-auth', method: 'refresh', expect: { '': {} }
-});
 const callLogout = rpc.declare({
 	object: 'luci.ruijie-auth', method: 'logout_and_disable', expect: { '': {} }
 });
@@ -50,43 +47,34 @@ const DEFAULT_PROBES = [
 
 function messageText(code) {
 	const labels = {
-		already_online: '网络已经在线，无需重复认证',
+		already_online: '门户提示账号已有其他在线会话，已延长重试间隔等待释放或重试',
 		authenticated: '认证成功，网络已经恢复',
 		authenticating: '正在向当前门户提交认证',
-		authentication_failed: '认证失败，程序会按策略决定是否重试',
+		authentication_failed: '认证失败，程序将自动重试',
 		cancelled: '操作已取消',
-		captcha_required: '门户要求验证码，需要人工处理',
+		captcha_required: '门户要求验证码，已延长重试间隔以防风控，可远程处理后自动恢复',
 		config_valid: '配置校验通过',
 		credentials_cleared: '凭据已清除，服务已停用',
-		credentials_rejected: '账号、密码或接入服务被门户拒绝',
+		credentials_rejected: '账号或密码被门户拒绝，已延长重试间隔以防风控；在外部修正后将自动恢复',
 		credentials_saved: '凭据已安全保存',
 		disabled: '服务已停用',
-		encryption_unavailable: '门户要求的密码加密方式当前不可用',
 		keepalive_failed: '门户保活请求失败，将继续通过联网探针判断状态',
 		keepalive_succeeded: '门户保活请求成功',
-		kick_failed: '无法安全关闭门户返回的其他在线会话',
-		kick_unsupported: '门户未提供可安全使用的踢下线令牌',
 		logged_out: '当前认证会话已注销',
-		logged_out_for_refresh: '已注销旧会话，正在准备重新认证',
 		invalid_config: '配置无效，守护服务不会使用这组设置',
-		login_failed: '门户拒绝了登录，但没有返回可进一步分类的原因',
-		login_request_failed: '认证请求失败，将按策略重试',
+		login_failed: '门户拒绝了登录，已延长重试间隔，将自动重试',
+		login_request_failed: '认证请求未获响应，将保持常规频率快速重试',
 		logout_failed: '门户未接受注销请求',
-		network_unavailable: '当前没有探针收到有效响应，请检查线路或上级网络',
+		network_unavailable: '当前没有探针收到有效响应，将保持常规频率等待网络恢复',
 		online: '联网探针已确认互联网可用',
 		online_verified: '多个探针已确认互联网可用',
 		portal_context_unavailable: '没有可用的门户上下文执行注销',
 		portal_discovered: '已发现受支持的认证门户',
-		portal_not_rediscovered: '注销后暂未重新发现认证门户',
-		portal_unreachable: '认证门户暂时无法连接，将按退避策略自动重试',
-		portal_unsupported: '门户响应暂不符合受支持的 ePortal 协议，将低频复查且未发送凭据',
-		portal_untrusted: '门户主机不在可信列表中，已拒绝发送凭据',
+		portal_unreachable: '认证门户暂时无法连接，将保持常规频率快速重试，恢复后立即重连',
+		portal_unsupported: '门户响应暂不符合受支持的 ePortal 协议（如维护页），将保持常规频率复查且未发送凭据',
 		probe_failed: '已检测到受限网络，正在等待达到连续失败阈值',
-		refresh_context_unavailable: '当前缺少安全刷新所需的门户信息，旧会话未被中断',
-		refresh_session_unavailable: '无法安全恢复当前会话令牌，旧会话未被中断',
 		restricted_network: '网络有响应，但尚未确认互联网可用',
-		scheduled_refresh_skipped_unverified_credentials: '当前凭据尚未由本进程验证，已安全跳过计划刷新',
-		service_rejected: '所选接入服务不在门户本次返回的列表中',
+		service_rejected: '所选接入服务不在门户列表中，已延长重试间隔；调整或恢复后将自动重连',
 		service_restarted: '配置有效，服务已重启',
 		services_cached: '正在使用最近一次发现的接入服务列表',
 		services_discovered: '已从当前门户读取接入服务列表',
@@ -95,9 +83,9 @@ function messageText(code) {
 		state_invalid: '运行状态文件无法读取',
 		state_not_found: '尚无运行状态；服务首次运行后会生成',
 		stopped: '守护服务已停止',
-		unsupported_password_characters: '密码包含旧式门户加密无法安全处理的字符',
-		unsupported_password_length: '密码长度超出门户加密方式支持范围',
-		verification_failed: '认证接口已返回，但联网探针尚未确认恢复',
+		unsupported_password_characters: '密码包含旧式门户加密无法安全处理的字符，已延长重试间隔',
+		unsupported_password_length: '密码长度超出门户加密方式支持范围，已延长重试间隔',
+		verification_failed: '认证接口已返回，但联网探针尚未确认恢复，将继续快速重试',
 	};
 	return labels[code] || null;
 }
@@ -167,35 +155,6 @@ function durationMilliseconds(value) {
 		return null;
 	let factor = { ms: 1, s: 1000, m: 60000, h: 3600000 }[parsed[2]];
 	return Number(parsed[1]) * factor;
-}
-
-function validPortalHint(value) {
-	if (!value)
-		return true;
-	try {
-		let parsed = new URL(value);
-		return ((parsed.protocol == 'http:' || parsed.protocol == 'https:') && parsed.hostname &&
-			!parsed.username && !parsed.password && !parsed.search && !parsed.hash) ||
-			'只能填写不带账号、问号参数或井号片段的 HTTP/HTTPS 基础地址';
-	}
-	catch (e) {
-		return '请填写完整的 HTTP/HTTPS 基础地址，例如 http://192.0.2.1';
-	}
-}
-
-function validTrustedHost(value) {
-	if (!value)
-		return true;
-	if (/\s|[\/@?#]/.test(value) || value.indexOf('://') >= 0)
-		return '只填写主机名、IP 或 host:port，不写协议、路径和问号参数';
-	try {
-		let parsed = new URL('http://' + value);
-		return (parsed.hostname && parsed.pathname == '/' && !parsed.search && !parsed.hash) ||
-			'只填写主机名、IP 或 host:port';
-	}
-	catch (e) {
-		return '只填写有效的主机名、IP 或 host:port';
-	}
 }
 
 function validProbeUrl(value) {
@@ -329,15 +288,13 @@ return view.extend({
 	renderActions() {
 		return E('div', { class: 'cbi-section' }, [
 			E('h3', {}, '立即操作'),
-			E('p', {}, '“检查网络”和“发现接入服务”是只读操作。守护服务运行时无需另行执行一次认证。'),
+			E('p', {}, '“检查网络”和“发现接入服务”是只读操作。连续守护运行时无需另行执行一次认证。'),
 			E('div', { class: 'control-group' }, [
 				E('button', { class: 'btn cbi-button', click: () => this.runAction(callDiscover) }, '检查网络'),
 				' ',
 				E('button', { class: 'btn cbi-button', click: () => this.runAction(callServices, '接入服务信息已刷新，请重新打开本页查看下拉选项').then((res) => { if (res && res.ok) window.location.reload(); }) }, '发现接入服务'),
 				' ',
 				E('button', { class: 'btn cbi-button cbi-button-action', click: () => this.runAction(callOnce) }, '认证一次'),
-				' ',
-				E('button', { class: 'btn cbi-button cbi-button-action', click: () => this.confirmAction('主动刷新认证', '此操作会先注销再重新认证，网络会短暂中断。即使刷新失败，已启用的守护服务也会重新启动并继续恢复。', callRefresh) }, '主动刷新'),
 				' ',
 				E('button', { class: 'btn cbi-button', click: () => this.runAction(callRestart) }, '重启服务'),
 				' ',
@@ -404,104 +361,37 @@ return view.extend({
 			return option;
 		}
 
-		o = advanced(s.option(form.ListValue, 'password_mode', '密码传输方式',
-			'普通用户保持“自动”即可。程序会读取门户当前能力，优先使用门户要求的方式。'));
-		o.value('auto', '自动（推荐）');
-		o.value('encrypted', '仅允许加密传输');
-		o.value('plaintext', '允许明文传输（兼容旧门户）');
-		o.default = 'auto';
-		o.rmempty = false;
-
-		o = advanced(s.option(form.ListValue, 'mode', '保持在线方式'));
-		o.value('guard', '连续守护（推荐）');
-		o.value('scheduled', '只在指定时间主动刷新');
-		o.value('guard_and_scheduled', '连续守护，并在指定时间刷新');
-		o.default = 'guard';
-		o.rmempty = false;
-		o.description = '连续守护会在多次探测失败后自动重登；计划刷新会在指定时间主动注销并重登，期间会短暂断网。';
-		this._modeOption = o;
-
-		o = s.option(form.DynamicList, 'refresh_at', '计划刷新时间',
-			'每行一个 24 小时时间，例如 04:15。仅计划模式需要。');
-		o.placeholder = '04:15';
-		o.validate = function(sectionId, value) {
-			if (!value)
-				return true;
-			let values = Array.isArray(value) ? value : [ value ];
-			return values.every((v) => /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(v)) || '时间必须使用 HH:MM，例如 04:15';
-		};
-		o.depends({ _show_advanced: '1', mode: 'scheduled' });
-		o.depends({ _show_advanced: '1', mode: 'guard_and_scheduled' });
-		this._refreshAtOption = o;
-
 		o = advanced(s.option(form.Value, 'probe_interval', '联网探测间隔',
-			'每隔多久检查一次互联网，默认 30s。支持 ms、s、m、h，例如 30s、2m。'));
-		o.default = '30s';
+			'每隔多久检查一次互联网及在链路故障时快速重试，默认 5s。在线期间不会向认证服务器发请求。'));
+		o.default = '5s';
 		o.rmempty = false;
 		o.validate = function(sectionId, value) { return positiveDuration(value); };
 
 		o = advanced(s.option(form.Value, 'failure_threshold', '连续失败次数',
-			'达到该次数后才认为掉线，避免一次探测波动触发重登。范围 1～20，默认 2。'));
+			'连续多少轮发现认证门户后才提交重登，范围 1～20，默认 1（发现门户即刻重登）。'));
 		o.datatype = 'range(1,20)';
-		o.default = '2';
+		o.default = '1';
 		o.rmempty = false;
 
 		o = advanced(s.option(form.Value, 'request_timeout', '单次请求超时',
-			'门户或探针请求最多等待多久，默认 8s。'));
-		o.default = '8s';
+			'门户或探针请求最多等待多久，默认 5s。'));
+		o.default = '5s';
 		o.rmempty = false;
 		o.validate = function(sectionId, value) { return positiveDuration(value); };
 
-		o = advanced(s.option(form.Value, 'retry_initial', '首次重试等待',
-			'认证失败后第一次重试前等待多久，默认 5s。'));
-		o.default = '5s';
+		o = advanced(s.option(form.Value, 'retry_initial', '门户拒绝后首次重试等待',
+			'账号密码、接入服务或验证码被服务器拒绝时的首次冷却间隔，默认 1m。链路不可达或维护页不进入此冷却。'));
+		o.default = '1m';
 		o.rmempty = false;
 		o.validate = function(sectionId, value) { return positiveDuration(value); };
 		this._retryInitialOption = o;
 
-		o = advanced(s.option(form.Value, 'retry_max', '最长重试等待',
-			'连续失败时退避等待的上限，必须不小于首次重试等待，默认 5m。'));
-		o.default = '5m';
+		o = advanced(s.option(form.Value, 'retry_max', '门户拒绝后最长重试等待',
+			'服务器持续拒绝时指数退避等待的上限，必须不小于首次重试等待，默认 3m。'));
+		o.default = '3m';
 		o.rmempty = false;
 		o.validate = function(sectionId, value) { return positiveDuration(value); };
 		this._retryMaxOption = o;
-
-		o = advanced(s.option(form.Value, 'refresh_delay', '注销后等待',
-			'主动刷新注销后，等待门户重新出现的时间，默认 3s。'));
-		o.default = '3s';
-		o.rmempty = false;
-		o.validate = function(sectionId, value) { return positiveDuration(value); };
-
-		o = advanced(s.option(form.Value, 'portal_hint', '门户地址提示',
-			'通常留空自动发现。只有已经确认门户地址时才填写基础地址，例如 http://192.0.2.1；不要粘贴带问号参数的完整登录地址。'));
-		o.placeholder = 'http://192.0.2.1';
-		o.rmempty = true;
-		o.validate = function(sectionId, value) { return validPortalHint(value); };
-
-		o = advanced(s.option(form.DynamicList, 'trusted_portal_hosts', '可信门户主机',
-			'设置后，凭据只会发送到这些主机。每行填写主机名、IP 或 host:port，不写协议和路径；留空表示依靠协议指纹校验。'));
-		o.placeholder = '192.0.2.1';
-		o.validate = function(sectionId, value) {
-			if (!value)
-				return true;
-			let values = Array.isArray(value) ? value : [ value ];
-			for (let host of values) {
-				let valid = validTrustedHost(host);
-				if (valid !== true)
-					return valid;
-			}
-			return true;
-		};
-
-		o = advanced(s.option(form.Flag, 'kick_other_sessions', '允许踢下其他在线设备',
-			'默认关闭。只有门户明确返回安全注销令牌时核心才会尝试，可能影响同账号的其他设备。'));
-		o.default = o.disabled;
-		o.rmempty = false;
-
-		o = advanced(s.option(form.Flag, 'allow_unverified_scheduled_refresh', '允许未验证凭据时计划刷新',
-			'高风险选项。开启后，即使本进程尚未用当前凭据成功认证，也允许到点先注销现有会话。普通用户不要开启。'));
-		o.default = o.disabled;
-		o.rmempty = false;
 
 		let sv = s.option(form.SectionValue, '_probes', form.GridSection, 'probe', '自定义联网探针',
 			'程序并行检查这些纯 HTTP 地址，用状态码和可选正文判断是否真正联网，并观察认证门户跳转。至少保留一个可靠探针；错误设置可能导致误判掉线。');
@@ -566,16 +456,11 @@ return view.extend({
 		let enabled = this._enabledOption.formvalue('main') == '1';
 		if (enabled && !this._credentialsConfigured && !hasNewCredentials)
 			return '启用自动认证前必须同时填写账号和密码';
-		let mode = this.effectiveValue(this._modeOption, 'mode', 'guard') || 'guard';
-		let refreshAt = this.effectiveValue(this._refreshAtOption, 'refresh_at', []);
-		let refreshValues = Array.isArray(refreshAt) ? refreshAt.filter((value) => !!value) : (refreshAt ? [ refreshAt ] : []);
-		if ((mode == 'scheduled' || mode == 'guard_and_scheduled') && !refreshValues.length)
-			return '选择了计划刷新模式后，至少要填写一个计划刷新时间';
 
-		let retryInitial = durationMilliseconds(this.effectiveValue(this._retryInitialOption, 'retry_initial', '5s'));
-		let retryMax = durationMilliseconds(this.effectiveValue(this._retryMaxOption, 'retry_max', '5m'));
+		let retryInitial = durationMilliseconds(this.effectiveValue(this._retryInitialOption, 'retry_initial', '1m'));
+		let retryMax = durationMilliseconds(this.effectiveValue(this._retryMaxOption, 'retry_max', '3m'));
 		if (retryInitial != null && retryMax != null && retryInitial > retryMax)
-			return '“最长重试等待”不能小于“首次重试等待”';
+			return '“门户拒绝后最长重试等待”不能小于“门户拒绝后首次重试等待”';
 
 		if (!ignoreProbeCount && uci.sections('ruijie-auth', 'probe').length < 1)
 			return '至少要保留一个联网探针；如果不确定，请先点击“恢复四个默认探针”';

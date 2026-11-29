@@ -43,7 +43,7 @@ $entry = $acl.'luci-app-ruijie-auth'
 $actualRead = @($entry.read.ubus.'luci.ruijie-auth') | Sort-Object
 $actualWrite = @($entry.write.ubus.'luci.ruijie-auth') | Sort-Object
 if (Compare-Object (@('status','credential_status','discover','services','logs') | Sort-Object) $actualRead) { throw 'ACL read methods differ' }
-if (Compare-Object (@('apply_credentials','clear_credentials','once','refresh','logout_and_disable','restart') | Sort-Object) $actualWrite) { throw 'ACL write methods differ' }
+if (Compare-Object (@('apply_credentials','clear_credentials','once','logout_and_disable','restart') | Sort-Object) $actualWrite) { throw 'ACL write methods differ' }
 
 $coreMakefile = Get-Content -Raw -LiteralPath (Join-Path $core 'Makefile')
 $hash = [regex]::Match($coreMakefile, '(?m)^PKG_HASH:=(\S+)$').Groups[1].Value

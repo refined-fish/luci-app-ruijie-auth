@@ -26,7 +26,6 @@ const CORE_ACTIONS = {
 	discover: true,
 	services: true,
 	once: true,
-	refresh: true,
 	logout: true,
 };
 const INIT_ACTIONS = {
@@ -82,14 +81,6 @@ function parse_json_file(path) {
 	}
 }
 
-function list_value(value) {
-	if (type(value) == 'array')
-		return value;
-	if (value == null || value == '')
-		return [];
-	return [ value ];
-}
-
 function bool_value(value) {
 	return value === true || value == 1 || value == '1' || value == 'true';
 }
@@ -132,26 +123,18 @@ function build_config(credentials_path, output_path, require_credentials) {
 	let loaded = load_settings();
 	let settings = loaded.settings;
 	let credentials = parse_json_file(credentials_path);
-	let portal_hint = trim(settings.portal_hint || '');
-	if (portal_hint && (match(portal_hint, /[?#]/) || !match(portal_hint, /^https?:\/\/[^[:space:]@/]+(\/[^?#[:space:]]*)?$/)))
-		return result(false, 'portal_hint_invalid', '门户地址提示必须是不带账号、问号参数或井号片段的 HTTP/HTTPS 基础地址');
 
 	if (require_credentials && (!credentials || !trim(credentials.username || '') || !credentials.password))
 		return result(false, 'credentials_missing', '尚未配置完整账号和密码');
 
 	let config = {
 		schema_version: 1,
-		password_mode: settings.password_mode || 'auto',
-		mode: settings.mode || 'guard',
-		probe_interval: settings.probe_interval || '30s',
-		failure_threshold: int_value(settings.failure_threshold, 2),
-		request_timeout: settings.request_timeout || '8s',
-		retry_initial: settings.retry_initial || '5s',
-		retry_max: settings.retry_max || '5m',
-		refresh_delay: settings.refresh_delay || '3s',
+		probe_interval: settings.probe_interval || '5s',
+		failure_threshold: int_value(settings.failure_threshold, 1),
+		request_timeout: settings.request_timeout || '5s',
+		retry_initial: settings.retry_initial || '1m',
+		retry_max: settings.retry_max || '3m',
 		state_file: STATE_FILE,
-		kick_other_sessions: bool_value(settings.kick_other_sessions),
-		allow_unverified_scheduled_refresh: bool_value(settings.allow_unverified_scheduled_refresh),
 	};
 
 	if (credentials) {
@@ -162,15 +145,6 @@ function build_config(credentials_path, output_path, require_credentials) {
 	}
 	if (settings.service)
 		config.service = trim(settings.service);
-	if (portal_hint)
-		config.portal_hint = portal_hint;
-
-	let refresh_at = list_value(settings.refresh_at);
-	if (length(refresh_at))
-		config.refresh_at = refresh_at;
-	let trusted = list_value(settings.trusted_portal_hosts);
-	if (length(trusted))
-		config.trusted_portal_hosts = trusted;
 	if (length(loaded.probes))
 		config.probes = loaded.probes;
 
@@ -392,23 +366,6 @@ function once() {
 	return checked.ok ? core('once', RUNTIME_CONFIG) : checked;
 }
 
-function refresh() {
-	let checked = prepare();
-	if (!checked.ok)
-		return checked;
-	let should_restart = enabled();
-	let stopped = stop_daemon();
-	if (!stopped.ok)
-		return stopped;
-	let refreshed = core('refresh', RUNTIME_CONFIG);
-	if (should_restart) {
-		init_action('enable');
-		if (init_action('start') != 0 || !init_status())
-			return result(false, 'refresh_restart_failed', '刷新操作已经结束，但守护服务重新启动失败', { refresh: refreshed });
-	}
-	return refreshed;
-}
-
 function logout_and_disable() {
 	let checked = stat(RUNTIME_CONFIG) ? result(true, 'existing_runtime', '使用现有运行配置注销') : prepare();
 
@@ -479,9 +436,6 @@ case 'services':
 	break;
 case 'once':
 	output = once();
-	break;
-case 'refresh':
-	output = refresh();
 	break;
 case 'logout-and-disable':
 	output = logout_and_disable();

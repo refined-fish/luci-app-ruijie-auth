@@ -56,7 +56,7 @@ acl = json.loads((luci / 'root/usr/share/rpcd/acl.d/luci-app-ruijie-auth.json').
 read = sorted(acl['read']['ubus']['luci.ruijie-auth'])
 write = sorted(acl['write']['ubus']['luci.ruijie-auth'])
 assert read == sorted(['status', 'credential_status', 'discover', 'services', 'logs'])
-assert write == sorted(['apply_credentials', 'clear_credentials', 'once', 'refresh', 'logout_and_disable', 'restart'])
+assert write == sorted(['apply_credentials', 'clear_credentials', 'once', 'logout_and_disable', 'restart'])
 
 core_makefile = (root / 'ruijie-auth/Makefile').read_text()
 match = re.search(r'^PKG_HASH:=(\S+)$', core_makefile, re.MULTILINE)
@@ -87,13 +87,12 @@ grep -q 'remove_owned_lock' "$LUCI/root/usr/share/rpcd/ucode/luci.ruijie-auth"
 ! grep -q 'ui\.changes\.apply' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
 grep -q 'uci\.apply(10)' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
 grep -q 'configurationIssue' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
-grep -q 'validPortalHint' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
 grep -q 'captured\.exitcode != 0' "$LUCI/root/usr/libexec/ruijie-auth-control"
 grep -q 'res\.ok !== true' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/log.js"
 grep -Fq 'procd_running "$NAME" main' "$LUCI/root/etc/init.d/ruijie-auth"
 
 grep -q '^PKG_NAME:=ruijie-auth$' "$CORE/Makefile"
-grep -q '^PKG_VERSION:=0\.2\.0$' "$CORE/Makefile"
+grep -q '^PKG_VERSION:=0\.3\.0$' "$CORE/Makefile"
 grep -Fq 'PKG_SOURCE_URL:=https://github.com/refined-fish/ruijie-auth/releases/download/v$(PKG_VERSION)' "$CORE/Makefile"
 grep -q '^PKG_BUILD_DEPENDS:=golang/host$' "$CORE/Makefile"
 grep -Fq 'include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk' "$CORE/Makefile"
@@ -123,7 +122,6 @@ if command -v ucode >/dev/null 2>&1; then
 	ucode -c,dynlink=uci -o "$TMP_DIR/control.ucb" "$LUCI/root/usr/libexec/ruijie-auth-control"
 	ucode -c -o "$TMP_DIR/rpc.ucb" "$LUCI/root/usr/share/rpcd/ucode/luci.ruijie-auth"
 	ucode -e "import { readfile } from 'fs'; let r = readfile('/proc/self/stat'); let m = match(r, /^([0-9]+) [(][^)]*[)] [^ ]+ ([^ ]+ ){18}([^ ]+)/); if (!m || !m[1] || !m[3]) exit(1);"
-	ucode -e "let re = /^https?:\\/\\/[^[:space:]@/]+(\\/[^?#[:space:]]*)?$/; if (!match('http://192.0.2.1/eportal/', re) || match('http://user@example.invalid/?token=x', re)) exit(1);"
 	cleanup_ucode_test
 	trap - EXIT HUP INT TERM
 fi
