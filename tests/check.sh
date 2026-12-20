@@ -87,6 +87,8 @@ grep -q 'remove_owned_lock' "$LUCI/root/usr/share/rpcd/ucode/luci.ruijie-auth"
 ! grep -q 'ui\.changes\.apply' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
 grep -q 'uci\.apply(10)' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
 grep -q 'configurationIssue' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
+grep -Fq 'option.retain = true;' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
+grep -Fq 'match(text, /^-?[0-9]+$/)' "$LUCI/root/usr/libexec/ruijie-auth-control"
 grep -q 'captured\.exitcode != 0' "$LUCI/root/usr/libexec/ruijie-auth-control"
 grep -q 'res\.ok !== true' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/log.js"
 grep -Fq 'procd_running "$NAME" main' "$LUCI/root/etc/init.d/ruijie-auth"
@@ -122,6 +124,7 @@ if command -v ucode >/dev/null 2>&1; then
 	ucode -c,dynlink=uci -o "$TMP_DIR/control.ucb" "$LUCI/root/usr/libexec/ruijie-auth-control"
 	ucode -c -o "$TMP_DIR/rpc.ucb" "$LUCI/root/usr/share/rpcd/ucode/luci.ruijie-auth"
 	ucode -e "import { readfile } from 'fs'; let r = readfile('/proc/self/stat'); let m = match(r, /^([0-9]+) [(][^)]*[)] [^ ]+ ([^ ]+ ){18}([^ ]+)/); if (!m || !m[1] || !m[3]) exit(1);"
+	ucode -e "function int_value(v, f) { if (v == null) return f; let t = trim('' + v); if (!match(t, /^-?[0-9]+$/)) return f; return int(t); } if (int_value(null, 1) !== 1 || int_value('', 1) !== 1 || int_value('abc', 1) !== 1 || int_value('0', 1) !== 0 || int_value('2', 1) !== 2) exit(1);"
 	cleanup_ucode_test
 	trap - EXIT HUP INT TERM
 fi

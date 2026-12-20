@@ -90,6 +90,36 @@ function messageText(code) {
 	return labels[code] || null;
 }
 
+function validationDetail(res) {
+	let detail = res && res.validation && res.validation.message;
+	if (!detail)
+		return null;
+	detail = String(detail).replace(/^configuration is invalid:\s*/i, '').trim();
+	const reasons = {
+		'username is required': '尚未填写账号',
+		'password is required': '尚未填写密码',
+		'service is required': '尚未填写或选择接入服务',
+		'failure_threshold must be between 1 and 20': '“连续失败次数”必须在 1～20 之间',
+		'retry_initial cannot exceed retry_max': '“门户拒绝后最长重试等待”不能小于“门户拒绝后首次重试等待”',
+		'at least one connectivity probe is required': '至少要保留一个联网探针',
+	};
+	if (reasons[detail])
+		return reasons[detail];
+	if (/^probe_interval must be a positive Go duration$/i.test(detail))
+		return '“联网探测间隔”格式无效';
+	if (/^request_timeout must be a positive Go duration$/i.test(detail))
+		return '“单次请求超时”格式无效';
+	if (/^retry_initial must be a positive Go duration$/i.test(detail))
+		return '“门户拒绝后首次重试等待”格式无效';
+	if (/^retry_max must be a positive Go duration$/i.test(detail))
+		return '“门户拒绝后最长重试等待”格式无效';
+	if (/^probes\[\d+\]\.url\b/i.test(detail))
+		return '自定义联网探针存在无效的 HTTP 地址';
+	if (/^probes\[\d+\]\.status\b/i.test(detail))
+		return '自定义联网探针存在无效的预期状态码';
+	return null;
+}
+
 function errorMessage(res) {
 	if (!res)
 		return '后端没有返回结果';
@@ -98,8 +128,10 @@ function errorMessage(res) {
 	if (translated)
 		return translated;
 	let raw = res.message || (res.result && res.result.message);
-	if (raw && /[\u3400-\u9fff]/.test(raw))
-		return raw;
+	if (raw && /[\u3400-\u9fff]/.test(raw)) {
+		let detail = validationDetail(res);
+		return detail ? raw + '（原因：' + detail + '）' : raw;
+	}
 	return code ? '操作未成功（代码：' + code + '）' : '操作未成功';
 }
 
@@ -340,6 +372,7 @@ return view.extend({
 		o.rmempty = false;
 		for (let service of coreServices({ result: data[1] && data[1].core }))
 			o.value(service.name, service.display_name || service.name);
+		this._serviceOption = o;
 
 		o = s.option(form.Button, '_clear_credentials', '清除凭据',
 			'会同时停用守护服务，避免无凭据时反复尝试。');
@@ -358,6 +391,7 @@ return view.extend({
 
 		function advanced(option) {
 			option.depends('_show_advanced', '1');
+			option.retain = true;
 			return option;
 		}
 
@@ -396,6 +430,7 @@ return view.extend({
 		let sv = s.option(form.SectionValue, '_probes', form.GridSection, 'probe', '自定义联网探针',
 			'程序并行检查这些纯 HTTP 地址，用状态码和可选正文判断是否真正联网，并观察认证门户跳转。至少保留一个可靠探针；错误设置可能导致误判掉线。');
 		sv.depends('_show_advanced', '1');
+		sv.retain = true;
 		let ps = sv.subsection;
 		ps.anonymous = true;
 		ps.addremove = true;
@@ -446,16 +481,22 @@ return view.extend({
 	},
 
 	effectiveValue(option, key, fallback) {
-		let value = option ? option.formvalue('main') : null;
-		if (value == null)
+		let value = (option && typeof option.isActive == 'function' && option.isActive('main'))
+			? option.formvalue('main')
+			: null;
+		if (value == null || value === '')
 			value = uci.get('ruijie-auth', 'main', key);
-		return value == null ? fallback : value;
+		return (value == null || value === '') ? fallback : value;
 	},
 
 	configurationIssue(ignoreProbeCount, hasNewCredentials) {
 		let enabled = this._enabledOption.formvalue('main') == '1';
 		if (enabled && !this._credentialsConfigured && !hasNewCredentials)
 			return '启用自动认证前必须同时填写账号和密码';
+
+		let service = String((this._serviceOption && this._serviceOption.formvalue('main')) || '').trim();
+		if (enabled && !service)
+			return '启用自动认证前必须填写或选择接入服务';
 
 		let retryInitial = durationMilliseconds(this.effectiveValue(this._retryInitialOption, 'retry_initial', '1m'));
 		let retryMax = durationMilliseconds(this.effectiveValue(this._retryMaxOption, 'retry_max', '3m'));

@@ -67,6 +67,16 @@ if (Test-Path -LiteralPath (Join-Path $luci 'root/usr/bin/ruijie-auth')) {
     throw 'core binary must not be committed to the LuCI package'
 }
 
+$configJs = Get-Content -Raw -LiteralPath (Join-Path $luci 'htdocs/luci-static/resources/view/ruijie-auth/config.js')
+if (-not $configJs.Contains('option.retain = true;')) {
+    throw 'advanced options must set retain = true so collapsing them never deletes UCI values'
+}
+
+$controlScript = Get-Content -Raw -LiteralPath (Join-Path $luci 'root/usr/libexec/ruijie-auth-control')
+if (-not $controlScript.Contains('match(text, /^-?[0-9]+$/)')) {
+    throw 'int_value must validate integer strings before calling ucode int()'
+}
+
 $node = Get-Command node -ErrorAction SilentlyContinue
 if ($node) {
     Get-ChildItem -LiteralPath (Join-Path $luci 'htdocs') -Recurse -Filter '*.js' | ForEach-Object {

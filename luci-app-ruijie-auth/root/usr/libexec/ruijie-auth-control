@@ -85,9 +85,20 @@ function bool_value(value) {
 	return value === true || value == 1 || value == '1' || value == 'true';
 }
 
+function str_value(value, fallback) {
+	if (value == null)
+		return fallback;
+	let text = trim('' + value);
+	return text != '' ? text : fallback;
+}
+
 function int_value(value, fallback) {
-	let parsed = int(value);
-	return parsed == null ? fallback : parsed;
+	if (value == null)
+		return fallback;
+	let text = trim('' + value);
+	if (!match(text, /^-?[0-9]+$/))
+		return fallback;
+	return int(text);
 }
 
 function load_settings() {
@@ -129,11 +140,11 @@ function build_config(credentials_path, output_path, require_credentials) {
 
 	let config = {
 		schema_version: 1,
-		probe_interval: settings.probe_interval || '5s',
+		probe_interval: str_value(settings.probe_interval, '5s'),
 		failure_threshold: int_value(settings.failure_threshold, 1),
-		request_timeout: settings.request_timeout || '5s',
-		retry_initial: settings.retry_initial || '1m',
-		retry_max: settings.retry_max || '3m',
+		request_timeout: str_value(settings.request_timeout, '5s'),
+		retry_initial: str_value(settings.retry_initial, '1m'),
+		retry_max: str_value(settings.retry_max, '3m'),
 		state_file: STATE_FILE,
 	};
 
@@ -143,8 +154,9 @@ function build_config(credentials_path, output_path, require_credentials) {
 		if (credentials.password != null)
 			config.password = credentials.password;
 	}
-	if (settings.service)
-		config.service = trim(settings.service);
+	let service = str_value(settings.service, '');
+	if (service != '')
+		config.service = service;
 	if (length(loaded.probes))
 		config.probes = loaded.probes;
 
