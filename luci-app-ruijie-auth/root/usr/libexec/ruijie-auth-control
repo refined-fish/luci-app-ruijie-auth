@@ -4,13 +4,14 @@
 'use strict';
 
 import {
-	access, chmod, mkdir, open, popen, readfile, rename, stat, unlink
+	access, chmod, lsdir, mkdir, open, popen, readfile, rename, stat, unlink
 } from 'fs';
 import { cursor } from 'uci';
 
 const APP = 'ruijie-auth';
 const BIN = '/usr/bin/ruijie-auth';
 const INIT = '/etc/init.d/ruijie-auth';
+const POST_AUTH_HOOK = '/usr/libexec/ruijie-auth-post-auth';
 const CREDENTIAL_DIR = '/etc/ruijie-auth';
 const CREDENTIAL_FILE = CREDENTIAL_DIR + '/credentials.json';
 const CREDENTIAL_CANDIDATE = CREDENTIAL_DIR + '/credentials.json.candidate';
@@ -207,6 +208,8 @@ function core(command, config_path) {
 	let cmd = 'TZ="$(cat /tmp/TZ 2>/dev/null || cat /etc/TZ 2>/dev/null)" ' + BIN + ' ' + command;
 	if (config_path)
 		cmd += ' --config ' + config_path;
+	if (command == 'once' && access(POST_AUTH_HOOK, 'x'))
+		cmd += ' --post-auth-hook ' + POST_AUTH_HOOK;
 	cmd += ' 2>/dev/null';
 	return parse_core_output(run_capture(cmd));
 }
@@ -416,6 +419,308 @@ function logs() {
 	return result(true, 'logs', '最近运行日志', { lines });
 }
 
+function shellquote(value) {
+	return "'" + replace('' + value, "'", "'\\''") + "'";
+}
+
+function syslog_notice(message) {
+	run_capture('/usr/bin/logger -t ' + APP + ' -- ' + shellquote(message) + ' 2>/dev/null');
+}
+
+function valid_interface_name(name) {
+	return type(name) == 'string' && !!match(name, /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$/);
+}
+
+function has_default_route(entry, target) {
+	if (type(entry) != 'object')
+		return false;
+	for (let routes in [ entry.route, entry.inactive?.route ]) {
+		if (type(routes) != 'array')
+			continue;
+		for (let route in routes)
+			if (type(route) == 'object' && route.target == target && !route.table)
+				return true;
+	}
+	return false;
+}
+
+function load_network_topology() {
+	let uci_ifaces = {};
+	try {
+		let uci = cursor();
+		uci.foreach('network', 'interface', function(section) {
+			let name = section['.name'];
+			if (!valid_interface_name(name))
+				return;
+			uci_ifaces[name] = {
+				name,
+				proto: str_value(section.proto, ''),
+				device: str_value(section.device || section.ifname, ''),
+				disabled: bool_value(section.disabled || '0'),
+			};
+		});
+		uci.unload('network');
+	}
+	catch (e) {}
+
+	let dump_ifaces = {};
+	let captured = run_capture('/bin/ubus call network.interface dump 2>/dev/null');
+	if (captured.exitcode == 0 && captured.stdout) {
+		try {
+			let parsed = json(captured.stdout);
+			if (type(parsed?.interface) == 'array') {
+				for (let entry in parsed.interface) {
+					let name = entry?.interface;
+					if (valid_interface_name(name))
+						dump_ifaces[name] = entry;
+				}
+			}
+		}
+		catch (e) {}
+	}
+	return { uci_ifaces, dump_ifaces };
+}
+
+function select_refresh_interface(topology) {
+	let uci_ifaces = topology?.uci_ifaces || {};
+	let dump_ifaces = topology?.dump_ifaces || {};
+
+	let wan4_name = null;
+	let best_up = -1;
+	let best_metric = null;
+	for (let name, entry in dump_ifaces) {
+		if (!has_default_route(entry, '0.0.0.0'))
+			continue;
+		let up_score = entry.up === true ? 1 : 0;
+		let metric = type(entry.metric) == 'int' ? entry.metric : 0;
+		if (up_score > best_up || (up_score == best_up && (best_metric == null || metric < best_metric))) {
+			wan4_name = name;
+			best_up = up_score;
+			best_metric = metric;
+		}
+	}
+	if (!wan4_name && (dump_ifaces.wan || (uci_ifaces.wan && !uci_ifaces.wan.disabled)))
+		wan4_name = 'wan';
+
+	let wan4_devs = {};
+	if (wan4_name) {
+		for (let dev in [
+			dump_ifaces[wan4_name]?.device,
+			dump_ifaces[wan4_name]?.l3_device,
+			uci_ifaces[wan4_name]?.device,
+		]) {
+			if (type(dev) == 'string' && dev != '' && substr(dev, 0, 1) != '@')
+				wan4_devs[dev] = true;
+		}
+	}
+
+	let candidates = {};
+	for (let name, u in uci_ifaces) {
+		if (u.disabled || name == 'loopback' || name == 'lan' || name == wan4_name)
+			continue;
+		if (u.proto != 'dhcpv6')
+			continue;
+		let d = dump_ifaces[name];
+		candidates[name] = {
+			name,
+			has_uci: true,
+			uci_device: u.device,
+			device: str_value(d?.device, ''),
+			l3_device: str_value(d?.l3_device, ''),
+			has_v6_default: has_default_route(d, '::'),
+		};
+	}
+	for (let name, d in dump_ifaces) {
+		if (candidates[name] || uci_ifaces[name]?.disabled)
+			continue;
+		if (name == 'loopback' || name == 'lan' || name == wan4_name)
+			continue;
+		if (d?.proto != 'dhcpv6')
+			continue;
+		candidates[name] = {
+			name,
+			has_uci: !!uci_ifaces[name],
+			uci_device: str_value(uci_ifaces[name]?.device, ''),
+			device: str_value(d?.device, ''),
+			l3_device: str_value(d?.l3_device, ''),
+			has_v6_default: has_default_route(d, '::'),
+		};
+	}
+
+	if (wan4_name) {
+		let alias = '@' + wan4_name;
+		for (let name, c in candidates)
+			if (c.has_uci && c.uci_device == alias)
+				return name;
+		let direct6 = wan4_name + '6';
+		if (candidates[direct6]?.has_uci)
+			return direct6;
+		for (let name, c in candidates)
+			if (c.has_uci && ((c.uci_device && wan4_devs[c.uci_device]) ||
+				(c.device && wan4_devs[c.device]) ||
+				(c.l3_device && wan4_devs[c.l3_device])))
+				return name;
+		let dynamic6 = wan4_name + '_6';
+		if (candidates[dynamic6])
+			return dynamic6;
+		for (let name, c in candidates)
+			if ((c.device && wan4_devs[c.device]) || (c.l3_device && wan4_devs[c.l3_device]))
+				return name;
+	}
+
+	for (let name, c in candidates)
+		if (c.has_uci && c.has_v6_default)
+			return name;
+	for (let name, c in candidates)
+		if (c.has_v6_default)
+			return name;
+
+	if (candidates.wan6)
+		return 'wan6';
+	if (candidates.wan_6)
+		return 'wan_6';
+
+	let candidate_names = keys(candidates);
+	if (length(candidate_names) == 1)
+		return candidate_names[0];
+
+	if ((uci_ifaces.wan6 && !uci_ifaces.wan6.disabled && uci_ifaces.wan6.proto != '') || dump_ifaces.wan6)
+		return 'wan6';
+
+	return null;
+}
+
+function network_refresh_hint() {
+	let topology = load_network_topology();
+	let detected = select_refresh_interface(topology);
+	let candidates = [];
+	let seen = {};
+
+	for (let name in [ detected, 'wan6', 'wan_6' ]) {
+		if (name && (topology.uci_ifaces[name] || topology.dump_ifaces[name]) && !seen[name]) {
+			seen[name] = true;
+			push(candidates, name);
+		}
+	}
+	for (let name, info in topology.uci_ifaces) {
+		if (!info.disabled && name != 'loopback' && name != 'lan' && !seen[name] &&
+			(info.proto == 'dhcpv6' || match(name, /6/))) {
+			seen[name] = true;
+			push(candidates, name);
+		}
+	}
+	for (let name, info in topology.dump_ifaces) {
+		if (!topology.uci_ifaces[name]?.disabled && name != 'loopback' && name != 'lan' && !seen[name] &&
+			(info?.proto == 'dhcpv6' || match(name, /6/))) {
+			seen[name] = true;
+			push(candidates, name);
+		}
+	}
+	return {
+		detected_interface: detected,
+		candidate_interfaces: candidates,
+	};
+}
+
+function signal_odhcp6c(target_iface, target_devs) {
+	let entries = lsdir('/proc') || [];
+	let matched_pids = [];
+	let all_pids = [];
+
+	for (let entry in entries) {
+		if (!match(entry, /^[0-9]+$/))
+			continue;
+		if (trim(readfile('/proc/' + entry + '/comm') || '') != 'odhcp6c')
+			continue;
+		push(all_pids, entry);
+
+		let env_raw = readfile('/proc/' + entry + '/environ') || '';
+		if (target_iface && (('INTERFACE=' + target_iface) in split(env_raw, '\x00'))) {
+			push(matched_pids, entry);
+			continue;
+		}
+
+		let cmd_raw = readfile('/proc/' + entry + '/cmdline') || '';
+		let args = [];
+		for (let part in split(cmd_raw, '\x00'))
+			if (part != '')
+				push(args, part);
+		let last_arg = length(args) > 0 ? args[length(args) - 1] : '';
+		if (last_arg && target_devs?.[last_arg])
+			push(matched_pids, entry);
+	}
+
+	let pids = length(matched_pids) > 0 ? matched_pids : all_pids;
+	if (length(pids) == 0)
+		return { ok: false, pids: [] };
+
+	let captured = run_capture('/bin/kill -USR2 ' + join(' ', pids) + ' 2>/dev/null');
+	return { ok: captured.exitcode == 0, pids };
+}
+
+function post_auth() {
+	let settings = load_settings().settings;
+	let refresh_raw = settings.post_auth_refresh;
+	let refresh_enabled = (refresh_raw == null || trim('' + refresh_raw) == '')
+		? true
+		: bool_value(refresh_raw);
+	if (!refresh_enabled)
+		return result(true, 'refresh_disabled', '认证后刷新接口已关闭');
+
+	let configured = str_value(settings.refresh_interface, 'auto');
+	let topology = load_network_topology();
+	let target;
+
+	if (configured == 'auto') {
+		target = select_refresh_interface(topology);
+		if (!target) {
+			syslog_notice('认证成功，未检测到需刷新的 IPv6 接口，已跳过接口刷新');
+			return result(true, 'refresh_skipped', '未检测到需刷新的 IPv6 接口');
+		}
+	}
+	else {
+		if (!valid_interface_name(configured)) {
+			syslog_notice('认证成功，但配置的刷新接口名称无效，已拒绝执行刷新');
+			return result(false, 'invalid_refresh_interface', '配置的刷新接口名称无效');
+		}
+		target = configured;
+	}
+
+	let uci_entry = topology.uci_ifaces[target];
+	let dump_entry = topology.dump_ifaces[target];
+	let is_dynamic = !uci_entry && dump_entry?.dynamic === true;
+
+	if (!is_dynamic && (uci_entry || dump_entry) && access('/sbin/ifup', 'x')) {
+		let up = run_capture('/sbin/ifup ' + target + ' 2>&1');
+		if (up.exitcode == 0 && !match(up.stdout || '', /not found/i)) {
+			syslog_notice('认证成功，已刷新网络接口 ' + target + ' (ifup)');
+			return result(true, 'interface_refreshed', '已刷新网络接口 ' + target, {
+				interface: target,
+				method: 'ifup',
+			});
+		}
+	}
+
+	let target_devs = {};
+	for (let dev in [ dump_entry?.l3_device, dump_entry?.device, uci_entry?.device ])
+		if (type(dev) == 'string' && dev != '' && substr(dev, 0, 1) != '@')
+			target_devs[dev] = true;
+
+	let signaled = signal_odhcp6c(target, target_devs);
+	if (signaled.ok) {
+		syslog_notice('认证成功，已向接口 ' + target + ' 的 odhcp6c 发送 SIGUSR2 重置 DHCPv6 状态');
+		return result(true, 'interface_refreshed', '已重置接口 ' + target + ' 的 DHCPv6 状态', {
+			interface: target,
+			method: 'odhcp6c_sigusr2',
+		});
+	}
+
+	syslog_notice('认证成功，但未找到可刷新的网络接口 ' + target + ' 或运行中的 odhcp6c');
+	return result(false, 'interface_refresh_failed', '未找到可刷新的网络接口 ' + target, {
+		interface: target,
+	});
+}
+
 function status() {
 	let core_status = parse_core_output(run_capture(BIN + ' status --state-file ' + STATE_FILE + ' 2>/dev/null'));
 	return result(true, 'status', '运行状态', {
@@ -423,6 +728,7 @@ function status() {
 		running: init_status(),
 		core: core_status.result || null,
 		build: parse_json_file(BUILD_INFO) || {},
+		network: network_refresh_hint(),
 	});
 }
 
@@ -457,6 +763,9 @@ case 'restart':
 	break;
 case 'logs':
 	output = logs();
+	break;
+case 'post-auth':
+	output = post_auth();
 	break;
 default:
 	output = result(false, 'invalid_action', '不支持的系统适配操作');

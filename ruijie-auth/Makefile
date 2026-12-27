@@ -3,12 +3,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ruijie-auth
-PKG_VERSION:=0.3.0
+PKG_VERSION:=0.3.1
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/refined-fish/ruijie-auth/releases/download/v$(PKG_VERSION)
-PKG_HASH:=20fa36cae0f7b82175c1b1f7235167704d3a8be979035af3f9a32d3174cf429b
+PKG_HASH:=599a98f780dad85217808c4563b993b9ff3e4b87e44e4603db080c69a15295af
 
 PKG_MAINTAINER:=ruijie-auth maintainers
 PKG_LICENSE:=GPL-2.0-only

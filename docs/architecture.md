@@ -16,10 +16,11 @@
 | `ruijie-auth/Makefile` | 固定核心 SemVer、Release 源码 URL 和 SHA-256，使用 `golang/host` 交叉编译 |
 | `luci-app-ruijie-auth/Makefile` | 架构无关的界面包，依赖 `ruijie-auth` |
 | `luci-app-ruijie-auth/root/etc/config/ruijie-auth` | 非敏感 UCI 默认值，首次安装保持 `enabled=0` |
-| `luci-app-ruijie-auth/root/etc/init.d/ruijie-auth` | procd 启停，先生成并验证配置再替换进程 |
-| `luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-control` | UCI 到 JSON、固定核心动作、服务事务和日志脱敏 |
+| `luci-app-ruijie-auth/root/etc/init.d/ruijie-auth` | procd 启停，先生成并验证配置再替换进程，并挂载固定认证后钩子 |
+| `luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-control` | UCI 到 JSON、固定核心动作、认证后 IPv6 接口自动识别与刷新、服务事务和日志脱敏 |
+| `luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-post-auth` | 固定无参认证后钩子脚本，仅转发至 `ruijie-auth-control post-auth` |
 | `luci-app-ruijie-auth/root/usr/share/rpcd/ucode/luci.ruijie-auth` | 固定 RPC 白名单、凭据候选文件和并发锁 |
-| `luci-app-ruijie-auth/htdocs/.../config.js` | 状态、快捷操作、极简常用设置（启用、账号、密码、接入服务）、高级折叠设置与不回读凭据输入 |
+| `luci-app-ruijie-auth/htdocs/.../config.js` | 状态、快捷操作、常用设置（启用、账号、密码、接入服务、认证后刷新接口）、高级折叠设置与不回读凭据输入 |
 | `luci-app-ruijie-auth/htdocs/.../log.js` | 固定最近 200 条日志和轮询界面 |
 
 用户在 `menuconfig` 中选择 `luci-app-ruijie-auth` 时，包依赖会自动选择 `ruijie-auth`。核心包由目标构建树下载、校验并交叉编译；包格式和目标 ABI 由该构建树决定。

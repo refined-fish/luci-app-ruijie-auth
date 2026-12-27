@@ -72,6 +72,7 @@ function messageText(code) {
 		portal_discovered: '已发现受支持的认证门户',
 		portal_unreachable: '认证门户暂时无法连接，将保持常规频率快速重试，恢复后立即重连',
 		portal_unsupported: '门户响应暂不符合受支持的 ePortal 协议（如维护页），将保持常规频率复查且未发送凭据',
+		post_auth_hook_failed: '认证已成功，但刷新网络接口未完成，请查看运行日志或检查接口名称设置',
 		probe_failed: '已检测到受限网络，正在等待达到连续失败阈值',
 		restricted_network: '网络有响应，但尚未确认互联网可用',
 		service_rejected: '所选接入服务不在门户列表中，已延长重试间隔；调整或恢复后将自动重连',
@@ -374,6 +375,42 @@ return view.extend({
 			o.value(service.name, service.display_name || service.name);
 		this._serviceOption = o;
 
+		let netHint = (data[1] && data[1].network) ? data[1].network : {};
+		let detectedIface = netHint.detected_interface || '';
+		let candidateIfaces = Array.isArray(netHint.candidate_interfaces) ? netHint.candidate_interfaces : [];
+
+		o = s.option(form.Flag, 'post_auth_refresh', '认证后刷新 IPv6 接口',
+			'当路由器因持久未认证导致上游 IPv6 退避或回退无状态时，认证刚成功后自动刷新目标接口（通过 ifup 或向 odhcp6c 发送 SIGUSR2 立即重发 SOLICIT 与 RS）。正常在线期间不会重复触发。');
+		o.default = o.enabled;
+		o.rmempty = false;
+		this._postAuthRefreshOption = o;
+
+		o = s.option(form.Value, 'refresh_interface', '刷新的网络接口',
+			'推荐保持“自动识别”，自动匹配主 WAN 关联的 IPv6 接口（如 wan6 或动态子接口 wan_6）；也可选择或手动填写逻辑接口名。请勿填写承载当前认证会话的主 IPv4 wan 接口。');
+		o.depends('post_auth_refresh', '1');
+		o.retain = true;
+		o.default = 'auto';
+		o.rmempty = false;
+		o.placeholder = 'auto 或接口名（如 wan6）';
+		o.value('auto', detectedIface
+			? '自动识别（当前识别：' + detectedIface + '）'
+			: '自动识别（优先匹配 IPv6 接口，默认常用 wan6）');
+		o.value('wan6', 'wan6（OpenWrt 默认常用 IPv6 接口）');
+		for (let iface of candidateIfaces) {
+			if (iface && iface !== 'auto' && iface !== 'wan6')
+				o.value(iface, iface);
+		}
+		o.validate = function(sectionId, value) {
+			let text = String(value || '').trim();
+			if (!text)
+				return '请选择“自动识别”或填写要刷新的逻辑接口名称';
+			if (text === 'auto')
+				return true;
+			return /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$/.test(text) ||
+				'接口名称格式无效（仅允许字母、数字、下划线、点或连字符，长度 1～15 个字符，且不能以连字符开头）';
+		};
+		this._refreshInterfaceOption = o;
+
 		o = s.option(form.Button, '_clear_credentials', '清除凭据',
 			'会同时停用守护服务，避免无凭据时反复尝试。');
 		o.inputtitle = '清除账号和密码';
@@ -502,6 +539,11 @@ return view.extend({
 		let retryMax = durationMilliseconds(this.effectiveValue(this._retryMaxOption, 'retry_max', '3m'));
 		if (retryInitial != null && retryMax != null && retryInitial > retryMax)
 			return '“门户拒绝后最长重试等待”不能小于“门户拒绝后首次重试等待”';
+
+		let postRefresh = this.effectiveValue(this._postAuthRefreshOption, 'post_auth_refresh', '1') == '1';
+		let refreshIface = String(this.effectiveValue(this._refreshInterfaceOption, 'refresh_interface', 'auto') || '').trim();
+		if (postRefresh && refreshIface !== 'auto' && !/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$/.test(refreshIface))
+			return '“刷新的网络接口”名称格式无效';
 
 		if (!ignoreProbeCount && uci.sections('ruijie-auth', 'probe').length < 1)
 			return '至少要保留一个联网探针；如果不确定，请先点击“恢复四个默认探针”';

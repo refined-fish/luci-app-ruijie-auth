@@ -3,12 +3,12 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ruijie-auth
-PKG_VERSION:=0.3.0
-PKG_RELEASE:=2
+PKG_VERSION:=0.3.1
+PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-only
 PKG_MAINTAINER:=ruijie-auth maintainers
 
-CORE_VERSION:=0.3.0
+CORE_VERSION:=0.3.1
 
 LUCI_TITLE:=锐捷自动认证
 LUCI_DESCRIPTION:=锐捷 ePortal 自动认证的 LuCI、UCI、rpcd 与 procd 集成
@@ -22,6 +22,7 @@ define Build/Prepare/luci-app-ruijie-auth
 	$(FIND) $(PKG_BUILD_DIR)/root $(PKG_BUILD_DIR)/htdocs -type f -exec chmod 0644 {} +
 	chmod 0755 $(PKG_BUILD_DIR)/root/etc/init.d/ruijie-auth
 	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/ruijie-auth-control
+	chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/ruijie-auth-post-auth
 	$(SED) 's/@PACKAGE_VERSION@/$(PKG_VERSION)-r$(PKG_RELEASE)/g; s/@CORE_VERSION@/$(CORE_VERSION)/g' \
 		$(PKG_BUILD_DIR)/root/usr/share/ruijie-auth/build-info.json
 endef

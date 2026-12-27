@@ -1,6 +1,8 @@
 config ruijie_auth 'main'
 	option enabled '0'
 	option service ''
+	option post_auth_refresh '1'
+	option refresh_interface 'auto'
 	option probe_interval '5s'
 	option failure_threshold '1'
 	option request_timeout '5s'

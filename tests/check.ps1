@@ -9,6 +9,7 @@ $required = @(
     'luci-app-ruijie-auth/root/etc/config/ruijie-auth',
     'luci-app-ruijie-auth/root/etc/init.d/ruijie-auth',
     'luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-control',
+    'luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-post-auth',
     'luci-app-ruijie-auth/root/usr/share/rpcd/ucode/luci.ruijie-auth',
     'luci-app-ruijie-auth/root/usr/share/rpcd/acl.d/luci-app-ruijie-auth.json',
     'luci-app-ruijie-auth/root/usr/share/luci/menu.d/luci-app-ruijie-auth.json',
@@ -59,8 +60,9 @@ if ($coreMakefile -notmatch '(?m)^PKG_BUILD_DEPENDS:=golang/host$' -or
 $luciMakefile = Get-Content -Raw -LiteralPath (Join-Path $luci 'Makefile')
 if ($luciMakefile -notmatch '(?m)^LUCI_DEPENDS:=.*\+ruijie-auth(?:\s|$)' -or
     $luciMakefile -notmatch '(?m)^LUCI_PKGARCH:=all$' -or
-    -not $luciMakefile.Contains('include $(TOPDIR)/feeds/luci/luci.mk')) {
-    throw 'LuCI package must be architecture-independent and depend on ruijie-auth'
+    -not $luciMakefile.Contains('include $(TOPDIR)/feeds/luci/luci.mk') -or
+    -not $luciMakefile.Contains('chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/ruijie-auth-post-auth')) {
+    throw 'LuCI package must be architecture-independent, depend on ruijie-auth, and mark post-auth hook executable'
 }
 
 if (Test-Path -LiteralPath (Join-Path $luci 'root/usr/bin/ruijie-auth')) {
@@ -73,8 +75,9 @@ if (-not $configJs.Contains('option.retain = true;')) {
 }
 
 $controlScript = Get-Content -Raw -LiteralPath (Join-Path $luci 'root/usr/libexec/ruijie-auth-control')
-if (-not $controlScript.Contains('match(text, /^-?[0-9]+$/)')) {
-    throw 'int_value must validate integer strings before calling ucode int()'
+if (-not $controlScript.Contains('match(text, /^-?[0-9]+$/)') -or
+    -not $controlScript.Contains('select_refresh_interface')) {
+    throw 'control script must validate integer strings and provide post-auth interface selection'
 }
 
 $node = Get-Command node -ErrorAction SilentlyContinue

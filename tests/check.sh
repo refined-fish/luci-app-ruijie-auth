@@ -13,6 +13,7 @@ for file in \
 	luci-app-ruijie-auth/root/etc/config/ruijie-auth \
 	luci-app-ruijie-auth/root/etc/init.d/ruijie-auth \
 	luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-control \
+	luci-app-ruijie-auth/root/usr/libexec/ruijie-auth-post-auth \
 	luci-app-ruijie-auth/root/usr/share/rpcd/ucode/luci.ruijie-auth \
 	luci-app-ruijie-auth/root/usr/share/rpcd/acl.d/luci-app-ruijie-auth.json \
 	luci-app-ruijie-auth/root/usr/share/luci/menu.d/luci-app-ruijie-auth.json \
@@ -89,12 +90,14 @@ grep -q 'uci\.apply(10)' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/co
 grep -q 'configurationIssue' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
 grep -Fq 'option.retain = true;' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/config.js"
 grep -Fq 'match(text, /^-?[0-9]+$/)' "$LUCI/root/usr/libexec/ruijie-auth-control"
+grep -Fq 'select_refresh_interface' "$LUCI/root/usr/libexec/ruijie-auth-control"
 grep -q 'captured\.exitcode != 0' "$LUCI/root/usr/libexec/ruijie-auth-control"
 grep -q 'res\.ok !== true' "$LUCI/htdocs/luci-static/resources/view/ruijie-auth/log.js"
 grep -Fq 'procd_running "$NAME" main' "$LUCI/root/etc/init.d/ruijie-auth"
+grep -Fq -- '--post-auth-hook "$HOOK"' "$LUCI/root/etc/init.d/ruijie-auth"
 
 grep -q '^PKG_NAME:=ruijie-auth$' "$CORE/Makefile"
-grep -q '^PKG_VERSION:=0\.3\.0$' "$CORE/Makefile"
+grep -q '^PKG_VERSION:=0\.3\.1$' "$CORE/Makefile"
 grep -Fq 'PKG_SOURCE_URL:=https://github.com/refined-fish/ruijie-auth/releases/download/v$(PKG_VERSION)' "$CORE/Makefile"
 grep -q '^PKG_BUILD_DEPENDS:=golang/host$' "$CORE/Makefile"
 grep -Fq 'include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk' "$CORE/Makefile"
@@ -108,6 +111,7 @@ grep -Eq '^LUCI_DEPENDS:=.*\+ruijie-auth([[:space:]]|$)' "$LUCI/Makefile"
 grep -Fq 'include $(TOPDIR)/feeds/luci/luci.mk' "$LUCI/Makefile"
 grep -Fq 'chmod 0755 $(PKG_BUILD_DIR)/root/etc/init.d/ruijie-auth' "$LUCI/Makefile"
 grep -Fq 'chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/ruijie-auth-control' "$LUCI/Makefile"
+grep -Fq 'chmod 0755 $(PKG_BUILD_DIR)/root/usr/libexec/ruijie-auth-post-auth' "$LUCI/Makefile"
 
 if command -v node >/dev/null 2>&1; then
 	find "$LUCI/htdocs" -type f -name '*.js' -exec node --check {} \;
@@ -130,6 +134,7 @@ if command -v ucode >/dev/null 2>&1; then
 fi
 
 sh -n "$LUCI/root/etc/init.d/ruijie-auth"
+sh -n "$LUCI/root/usr/libexec/ruijie-auth-post-auth"
 sh -n "$ROOT/tests/feed-index-smoke.sh"
 
 echo 'OK: feed layout and LuCI security checks passed.'
